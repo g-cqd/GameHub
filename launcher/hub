@@ -48,7 +48,7 @@ OTHER_KNOWN = {  # standalone installs under Library/Ubisoft/games and Library/E
     "Far Cry 2": dict(exe="bin/FarCry2.exe", status="unverified"),
     "Far Cry 3": dict(exe="bin/farcry3_d3d11.exe", status="unverified"),
     "WATCH_DOGS2": dict(exe="bin/WatchDogs2.exe", status="unverified", note="ships EasyAntiCheat"),
-    "GTAV": dict(exe="PlayGTAV.exe", status="unverified", note="starts via the Epic launcher and Rockstar Launcher; args.txt carries -nobattleye -noBE"),
+    "GTAV": dict(exe="PlayGTAV.exe", status="verified", note="starts via the Epic launcher and Rockstar Launcher; args.txt carries -nobattleye -noBE; GTBikeV: tools/gtbikev-mac"),
 }
 ROCKSTAR_GAMES = {
     # Installed under the Rockstar Games launcher (hub start rockstar); the launcher is the single entry point.
@@ -829,7 +829,13 @@ def epic_app_name(game_dir):
         print(f"hub: cannot read {listing}: {e}", file=sys.stderr)
         return None
     loc = unix_to_win(game_dir).lower()
-    return next((e.get("AppName") for e in entries if e.get("InstallLocation", "").lower() == loc and e.get("AppName")), None)
+    for e in entries:
+        if e.get("InstallLocation", "").lower() == loc and e.get("AppName"):
+            # the launcher (20.x) ignores apps/<AppName> launch links; it takes apps/<namespace>:<item>:<app>
+            if e.get("NamespaceId") and e.get("ItemId"):
+                return f"{e['NamespaceId']}%3A{e['ItemId']}%3A{e['AppName']}"
+            return e["AppName"]
+    return None
 
 
 def adopt_epic_installs():
@@ -997,6 +1003,31 @@ def register_ubisoft_installs(rt, env):
                            cwd=str(TEMP), capture_output=True, text=True, check=False)
         print(f"set {folder}'s executable for Ubisoft Connect's Play: {exe}" if r.returncode == 0
               else f"hub: could not set {folder}'s executable: {r.stderr.strip()[:200]}")
+
+
+def epic_launch_uri(rt, env, uri, log):
+    """Have the Epic launcher act on `uri` (for example a game launch link).
+
+    A second launcher process hands a link to the running one through a file in UnrealEngineLauncher/com/ and a directory
+    change notification, which Wine's server has only with inotify (Linux), so on macOS the running launcher never sees it.
+    A starting launcher also reads the registry value PendingUri ("<unix time>|<uri>", what it saves for itself across its
+    self-restart; older than a few minutes is discarded). So: stop the launcher, leave the link there, start it again."""
+    pat = re.compile(TRIM_PATTERNS["epic"])
+    victims = [pid for pid, _, cmd in ps() if pat.search(cmd) and "x87sidecar" not in cmd and "launcher/hub" not in cmd]
+    for pid in victims:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    if victims:
+        wait_for(lambda: not [1 for _, _, c in ps() if re.search(r"EpicGamesLauncher\.exe", c)], 30, "the Epic launcher to stop", every=1)
+    r = subprocess.run([str(RUNTIMES / rt / "bin/wine"), "reg", "add", "HKCU\\Software\\Epic Games\\EpicGamesLauncher", "/v", "PendingUri",
+                        "/d", f"{int(time.time())}|{uri}", "/f"], env=env, cwd=str(TEMP), capture_output=True, text=True, check=False)
+    if r.returncode:
+        die(f"cannot hand the link to the Epic launcher: {r.stderr.strip()[:200]}")
+    exe = epic_client()
+    spawn(rt, env, [unix_to_win(exe), "-SkipBuildPatchPrereq"], log)
+    print("restarted the Epic launcher with the launch request" if victims else "started the Epic launcher with the launch request")
 
 
 STEAM_LOGON_LIMIT = 600   # s: a self-update and the web helpers' first start can take minutes
@@ -1267,7 +1298,12 @@ def play(args):
         stop_all(cur_rt)
         up = set()
     env = session_env(rt, provider, args)
-    need = provider if provider in ("steam", "ea", "epic", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
+    # Epic: epic_launch_uri (re)starts the launcher itself with the launch request
+    need = provider if provider in ("steam", "ea", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
+    if provider == "epic":
+        set_pad_mode(rt, env, provider)
+        record_session(rt, provider, args)
+        adopt_epic_installs()
     if need and need not in provider_running():
         env = start_provider(need, rt, args)
     if provider == "ea" and not ea_booted():
@@ -1312,7 +1348,7 @@ def play(args):
         app = epic_app_name(g.path)
         if not app:
             die(f"{g.name} is not registered in the Epic launcher; run `hub start epic` once so it adopts {g.path}")
-        spawn(rt, env, ["start", f"com.epicgames.launcher://apps/{app}?action=launch&silent=true"], plog)
+        epic_launch_uri(rt, env, f"com.epicgames.launcher://apps/{app}?action=launch&silent=true", plog)
     elif provider == "rockstar":   # the launcher owns authentication and Cloud Save: ask it to start the title
         app = g.extra.get("app") or g.name.lower().replace(" ", "")
         spawn(rt, env, [unix_to_win(rockstar_client()), f"-minmodeApp={app}"], plog)

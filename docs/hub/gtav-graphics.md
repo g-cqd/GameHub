@@ -1,6 +1,7 @@
 # GTA V (Legacy, Epic) graphics: black outlines, dark textures, texture reloading
 
-Status: **GTA V runs cleanly on DirectX 10.1. The DirectX 11 failure (`itrproj`) is still open; MSAA 8x is a known crash.** Symptoms reported on this Mac (MacBook Pro, M2 Pro, 16 GB): black
+Status (2026-11-21): **GTA V runs on DirectX 11 with MSAA off** (DirectX 10.1 drew GTA checkpoints as solid blocks, see
+`tools/gtbikev-mac/README.md`). Earlier status: **GTA V runs cleanly on DirectX 10.1. The DirectX 11 failure (`itrproj`) is still open; MSAA 8x is a known crash.** Symptoms reported on this Mac (MacBook Pro, M2 Pro, 16 GB): black
 strokes around shapes and polygons, textures that load, unload and load again, and effects and textures that look very dark
 or black.
 

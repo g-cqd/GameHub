@@ -34,7 +34,9 @@ Verified on 2026-11-21 with a Tacx Neo 2T: detected as an FE-C trainer, power/ca
 sent. Addresses are not MAC addresses: CoreBluetooth hides them, so the bridge derives a stable 48-bit address from its
 peripheral identifier.
 
-## Known issue
+## Notes from the first rides (2026-11-21)
 
-Course waypoints (GTA checkpoints in GTBikeV's `WayPointDefaultColor`, lime green) draw as solid blocks in the distance.
-Being checked: a translucent colour (`66ADFF2F` in `ModSettings/GTBikeVConfig.ini`).
+- Course waypoints (GTA checkpoints in `WayPointDefaultColor`) drew as solid lime blocks under DirectX 10.1, whatever their
+  alpha; with DirectX 11 (MSAA off) they draw correctly. GTA now runs with `DX_Version` 2.
+- The Tacx "Road feel" option (`RoadFeel` in `GTBikeVConfig.ini`, also in the mod's Device settings) sends surface vibration
+  pages (0xFC) between the slope pages; on a Neo it feels like resistance spikes. The slope pages themselves arrive smoothly.
