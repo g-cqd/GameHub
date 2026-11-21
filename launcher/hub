@@ -8,6 +8,7 @@
   hub stop [game]                stop one game, or everything in the prefix (wineserver -k)
   hub trim epic                  stop the Epic launcher's processes while a game runs, to free memory (the game keeps running)
   hub doctor                     check volume, runtimes, prefix and launcher registrations
+  hub ble-bridge [start|stop|status]   the Mac Bluetooth bridge GTBikeV uses (see tools/gtbikev-mac/README.md)
 
 <game> is an alias (aoa, bf4, nfs, ...), a Steam app id, or any part of the name.
 Options for play: --restart (stop what runs in the prefix first), --runtime NAME, --metalfx [FACTOR],
@@ -1284,6 +1285,8 @@ def play(args):
             shutil.copy2(keep if keep.exists() else HERE / golden, live)
     if g.name in GAME_DISPLAY_ADAPTERS:
         adapt_game_display(g.name)
+    if g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
+        start_ble_bridge()
     offsets = {"console": size(STEAM / "logs/console_log.txt")}
     plog = LOGS / f"play-{norm(g.name)}-{stamp()}.log"
     if provider == "steam":
@@ -1374,6 +1377,59 @@ def play(args):
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         sys.exit(1)
+
+
+# GTBikeV (GTA V cycling mod) reaches smart trainers through BLE_Receiver.dll, which uses WinRT Bluetooth that Wine lacks.
+# tools/gtbikev-mac/build.py --install rebuilds that DLL to talk to ble-bridge (CoreBluetooth on 127.0.0.1:47110) and keeps
+# the original as the marker below. The bridge runs as a background app bundle so that macOS asks for, and remembers, the
+# Bluetooth permission for the bridge itself rather than for whatever terminal started the hub.
+BLE_BRIDGE_SRC = HERE.parent / "tools/gtbikev-mac"
+BLE_BRIDGE_APP = STATE / "bin/BLE Bridge.app"
+BLE_GAMES = {"GTAV": "Scripts/BLE_Receiver.dll.winrt"}
+
+
+def ble_bridge_app():
+    """The bridge app bundle, built with swiftc when the source is newer; None when it cannot be built."""
+    src, plist = BLE_BRIDGE_SRC / "ble-bridge.swift", BLE_BRIDGE_SRC / "Info.plist"
+    exe = BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge"
+    if exe.exists() and exe.stat().st_mtime >= max(src.stat().st_mtime, plist.stat().st_mtime):
+        return BLE_BRIDGE_APP
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(plist, BLE_BRIDGE_APP / "Contents/Info.plist")
+    r = subprocess.run(["swiftc", "-O", str(src), "-o", str(exe)], capture_output=True, text=True, check=False)
+    if r.returncode:
+        print(f"hub: cannot build the BLE bridge: {r.stderr.strip()[:300]}", file=sys.stderr)
+        return None
+    subprocess.run(["codesign", "-s", "-", "--force", str(BLE_BRIDGE_APP)], capture_output=True, check=False)
+    return BLE_BRIDGE_APP
+
+
+def ble_bridge_pids():
+    return [pid for pid, _, cmd in ps() if cmd.endswith("BLE Bridge.app/Contents/MacOS/ble-bridge")]
+
+
+def start_ble_bridge():
+    if ble_bridge_pids():
+        return True
+    app = ble_bridge_app()
+    if not app:
+        return False
+    log = LOGS / "ble-bridge.log"
+    subprocess.run(["open", "-g", "-j", "--stdout", str(log), "--stderr", str(log), str(app)], check=False)
+    ok = wait_for(ble_bridge_pids, 10, "the BLE bridge to start", every=1)
+    print(f"BLE bridge for GTBikeV running (log {log})" if ok else f"hub: the BLE bridge did not start; see {log}")
+    return bool(ok)
+
+
+def cmd_ble_bridge(args):
+    if args.action == "stop":
+        for pid in ble_bridge_pids():
+            os.kill(pid, 15)
+        print("BLE bridge stopped")
+    elif args.action == "status":
+        print(f"BLE bridge: {'running' if ble_bridge_pids() else 'not running'}")
+    else:
+        start_ble_bridge()
 
 
 ACTIVATE_SRC = HERE / "macos/activate-handoff.swift"
@@ -1592,6 +1648,8 @@ def main():
     p.add_argument("--force", action="store_true", help="stop the prefix even while a game runs")
     p.set_defaults(f=cmd_stop)
     sub.add_parser("doctor").set_defaults(f=cmd_doctor)
+    p = sub.add_parser("ble-bridge", help="the Mac Bluetooth bridge for GTBikeV (started by `hub play gtav` when installed)")
+    p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_ble_bridge)
     p = sub.add_parser("_keep"); p.add_argument("gid"); p.set_defaults(f=lambda a: keep_settings(a.gid))
     p = sub.add_parser("_activate"); p.add_argument("pid"); p.add_argument("delay")
     p.set_defaults(f=lambda a: activate_later(a.pid, a.delay))
