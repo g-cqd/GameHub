@@ -265,4 +265,4 @@ fi
 
 echo ""
 echo "=== 4. Launching GTA V + GTBikeV ==="
-exec "$HUB" quickstart gtav-bike "${EXTRA_HUB_ARGS[@]}"
+exec env HUB_NO_DISPLAY_ADAPT=1 "$HUB" quickstart gtav-bike "${EXTRA_HUB_ARGS[@]}"

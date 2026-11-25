@@ -1407,7 +1407,7 @@ def play(args):
         keep.parent.mkdir(parents=True, exist_ok=True)
         if not live.exists():
             shutil.copy2(keep if keep.exists() else HERE / golden, live)
-    if g.name in GAME_DISPLAY_ADAPTERS:
+    if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
         adapt_game_display(g.name)
     apply_game_mod_mode(rt, env, g, mod_name)
     needs_ble = bool(mod_name and GAME_MODS.get(g.name, {}).get(mod_name, {}).get("ble_bridge"))
