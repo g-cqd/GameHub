@@ -117,6 +117,10 @@ final class BikeLauncherModel {
     var streamWithLoom: Bool = UserDefaults.standard.object(forKey: "bike.streamWithLoom") as? Bool ?? true {
         didSet { UserDefaults.standard.set(streamWithLoom, forKey: "bike.streamWithLoom") }
     }
+    var useVirtualPrimaryDisplay: Bool =
+        UserDefaults.standard.object(forKey: "bike.useVirtualPrimaryDisplay") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useVirtualPrimaryDisplay, forKey: "bike.useVirtualPrimaryDisplay") }
+    }
     var hostInterp: HostInterpOption = HostInterpOption(
         rawValue: UserDefaults.standard.string(forKey: "bike.hostInterp") ?? "off"
     ) ?? .off {
@@ -204,10 +208,11 @@ final class BikeLauncherModel {
             lastError = nil
             statusMessage = "Starting GTA V + GTBikeV…"
 
-            var args = [Self.streamScript, "--host", remoteHost]
+            var args = [Self.streamScript, "--host", remoteHost, "--windowed", "0"]
             if !streamWithLoom {
                 args.append("--no-loom")
             } else {
+                args.append(contentsOf: ["--virtual-primary", useVirtualPrimaryDisplay ? "on" : "off"])
                 args.append(contentsOf: ["--host-interp", hostInterp.rawValue])
                 args.append(contentsOf: ["--viewer-fg", viewerFG.rawValue])
             }
@@ -459,7 +464,7 @@ struct BikeLauncherWindow: View {
                     Task { await model.startBikeSession() }
                 } label: {
                     Label(
-                        model.gtaRunning ? "Restart Bike Session" : "Start GTBikeV (1600×900)",
+                        model.gtaRunning ? "Restart Bike Session" : "Start GTBikeV (Fullscreen)",
                         systemImage: "play.fill"
                     )
                     .frame(maxWidth: .infinity)
@@ -506,9 +511,10 @@ struct BikeLauncherWindow: View {
 
             // Tunable streaming controls
             VStack(alignment: .leading, spacing: 8) {
-                Toggle("Stream to remote Mac via Loom (1600×900 VSync)", isOn: $model.streamWithLoom)
+                Toggle("Stream to remote Mac via Loom (Exclusive Fullscreen)", isOn: $model.streamWithLoom)
 
                 if model.streamWithLoom {
+                    Toggle("Virtual Primary Display + Hardware Mirror (auto-match viewer)", isOn: $model.useVirtualPrimaryDisplay)
                     HStack {
                         Text("Receiver")
                             .frame(width: 90, alignment: .leading)

@@ -9,11 +9,12 @@
 # Options:
 #   --host <host>                  Remote Loom receiver host (default: mm18.local)
 #   --preset <id>                  Loom preset id (default: nearInstant1600pVSync)
-#   --width <px>                   GTA V ScreenWidth (default: 1600)
-#   --height <px>                  GTA V ScreenHeight (default: 900)
-#   --refresh <hz>                 GTA V RefreshRate (default: 60)
-#   --windowed <0|1|2>             GTA V Windowed mode: 0=fullscreen, 1=windowed, 2=borderless (default: 2)
+#   --width <px>                   GTA V ScreenWidth (default: auto from viewer match, fallback 1600)
+#   --height <px>                  GTA V ScreenHeight (default: auto from viewer match, fallback 900)
+#   --refresh <hz>                 GTA V RefreshRate (default: auto from viewer match, fallback 60)
+#   --windowed <0|1|2>             GTA V Windowed mode: 0=fullscreen, 1=windowed, 2=borderless (default: 0)
 #   --vsync <0|1>                  GTA V in-game VSync (default: 1; smooth frame pacing to 60 Hz stream)
+#   --virtual-primary <on|off>     Use a viewer-matched virtual primary display mirrored onto the local screen (default: on)
 #   --host-interp <mode>           Host ML frame interpolation: off|adaptive2x|always2x (default: keep current)
 #   --host-interp-fps <fps>        Adaptive host interpolation trigger FPS (default: keep current)
 #   --viewer-fg <mode>             Receiver Metal frame gen: off|opticalFlowMetal (default: keep current)
@@ -38,8 +39,12 @@ LOOM_PRESET="nearInstant1600pVSync"
 WIDTH="1600"
 HEIGHT="900"
 REFRESH="60"
-WINDOWED="2"
+EXPLICIT_WIDTH=0
+EXPLICIT_HEIGHT=0
+EXPLICIT_REFRESH=0
+WINDOWED="0"
 VSYNC="1"
+VIRTUAL_PRIMARY="on"
 HOST_INTERP=""
 HOST_INTERP_FPS=""
 VIEWER_FG=""
@@ -57,11 +62,13 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --host) shift; REMOTE_HOST="${1:-}" ;;
         --preset) shift; LOOM_PRESET="${1:-}" ;;
-        --width) shift; WIDTH="${1:-}" ;;
-        --height) shift; HEIGHT="${1:-}" ;;
-        --refresh) shift; REFRESH="${1:-}" ;;
+        --width) shift; WIDTH="${1:-}"; EXPLICIT_WIDTH=1 ;;
+        --height) shift; HEIGHT="${1:-}"; EXPLICIT_HEIGHT=1 ;;
+        --refresh) shift; REFRESH="${1:-}"; EXPLICIT_REFRESH=1 ;;
         --windowed) shift; WINDOWED="${1:-}" ;;
         --vsync) shift; VSYNC="${1:-}" ;;
+        --virtual-primary) shift; VIRTUAL_PRIMARY="${1:-on}" ;;
+        --no-virtual-primary) VIRTUAL_PRIMARY="off" ;;
         --host-interp) shift; HOST_INTERP="${1:-}" ;;
         --host-interp-fps) shift; HOST_INTERP_FPS="${1:-}" ;;
         --viewer-fg) shift; VIEWER_FG="${1:-}" ;;
@@ -85,13 +92,17 @@ while [ $# -gt 0 ]; do
 done
 
 if [ "$RESTORE_ON_FLAG" -eq 1 ]; then
+    if [ -x "$LOOMCTL" ]; then
+        "$LOOMCTL" viewer stop "$REMOTE_HOST" >/dev/null 2>&1 || true
+        "$LOOMCTL" stop >/dev/null 2>&1 || true
+    fi
     if [ ! -f "$BACKUP_XML" ]; then
-        echo "gtav-bike-stream: no backup found at $BACKUP_XML" >&2
-        exit 1
+        echo "gtav-bike-stream: Loom stopped; no GTA V settings backup found at $BACKUP_XML"
+        exit 0
     fi
     cp "$BACKUP_XML" "$SETTINGS_XML"
     rm -f "$BACKUP_XML"
-    echo "gtav-bike-stream: restored original GTA V settings.xml from backup."
+    echo "gtav-bike-stream: restored original GTA V settings.xml and hardware primary display."
     exit 0
 fi
 
@@ -167,10 +178,6 @@ PY
 echo "=== 1. Check GTBikeV mod stack ==="
 "$HUB" quickstart gtav-bike --check
 
-echo ""
-echo "=== 2. GTA V stream resolution target (${WIDTH}x${HEIGHT} @ ${REFRESH}Hz for ${REMOTE_HOST}) ==="
-patch_gtav_settings "$CHECK_ONLY"
-
 resolve_prefer_wired() {
     case "$WIRED_POLICY" in
         on|true|1) echo "true"; return ;;
@@ -187,27 +194,27 @@ resolve_prefer_wired() {
 
 if [ "$USE_LOOM" -eq 1 ]; then
     echo ""
-    echo "=== 3. Loom live UI control (${LOOM_PRESET} -> ${REMOTE_HOST}) ==="
+    echo "=== 2. Loom live UI control (${LOOM_PRESET} -> ${REMOTE_HOST}, virtualPrimary=${VIRTUAL_PRIMARY}) ==="
     PREFER_WIRED="$(resolve_prefer_wired)"
     echo "Receiver link policy: wired=${WIRED_POLICY} -> preferWiredEthernet=${PREFER_WIRED}"
     if [ "$CHECK_ONLY" -eq 1 ]; then
         if [ -x "$LOOMCTL" ]; then
             echo "loomctl: $LOOMCTL (present)"
             if state_json="$("$LOOMCTL" state 2>/dev/null)"; then
-                python3 - "$state_json" "$LOOM_PRESET" "$REMOTE_HOST" <<'PY'
+                python3 - "$state_json" "$LOOM_PRESET" "$REMOTE_HOST" "$VIRTUAL_PRIMARY" <<'PY'
 import json, sys
 st = json.loads(sys.argv[1])
 s = st['settings']
 print(
-    f"Loom UI online: lifecycle={st['lifecycle']} "
+    f"Loom UI online: lifecycle={st['lifecycle']} backend={s.get('captureBackend')} "
     f"current={st['resolvedWidth']}x{st['resolvedHeight']} pacing={s['viewerPacing']} "
     f"hostInterp={s.get('hostFrameInterpolation','off')} viewerFG={s.get('viewerFrameGeneration','off')} "
     f"grace={s.get('viewerReconnectGraceSeconds',60)}s "
-    f"(would apply preset={sys.argv[2]} and launch viewer on {sys.argv[3]})"
+    f"(would apply preset={sys.argv[2]}, virtualPrimary={sys.argv[4]}, match display & launch viewer on {sys.argv[3]})"
 )
 PY
             else
-                echo "Loom UI not currently running (would auto-open /Applications/Loom.app, apply ${LOOM_PRESET}, and launch viewer on ${REMOTE_HOST})"
+                echo "Loom UI not currently running (would auto-open /Applications/Loom.app, match ${REMOTE_HOST}, and launch viewer)"
             fi
         else
             echo "WARN: loomctl not found at $LOOMCTL" >&2
@@ -215,6 +222,25 @@ PY
     else
         if [ -x "$LOOMCTL" ]; then
             "$LOOMCTL" preset "$LOOM_PRESET" --no-restart >/dev/null
+            if [ "$VIRTUAL_PRIMARY" = "on" ] || [ "$VIRTUAL_PRIMARY" = "true" ] || [ "$VIRTUAL_PRIMARY" = "1" ]; then
+                if match_json="$("$LOOMCTL" viewer match "$REMOTE_HOST" --backend virtualDisplayPrimaryMirror 2>/dev/null)"; then
+                    matched_dims="$(python3 - "$match_json" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+p = d.get("profile") or {}
+print(f"{p.get('logicalWidth', '')} {p.get('logicalHeight', '')} {p.get('refreshRateHz', '')} {d.get('message', '')}")
+PY
+)"
+                    read -r m_w m_h m_hz m_msg <<<"$matched_dims"
+                    if [ "$EXPLICIT_WIDTH" -eq 0 ] && [ -n "${m_w:-}" ]; then WIDTH="$m_w"; fi
+                    if [ "$EXPLICIT_HEIGHT" -eq 0 ] && [ -n "${m_h:-}" ]; then HEIGHT="$m_h"; fi
+                    if [ "$EXPLICIT_REFRESH" -eq 0 ] && [ -n "${m_hz:-}" ]; then REFRESH="$m_hz"; fi
+                    echo "Viewer display matched: ${m_msg:-${WIDTH}x${HEIGHT}@${REFRESH}Hz}"
+                else
+                    echo "WARN: could not probe ${REMOTE_HOST} display; using ${WIDTH}x${HEIGHT}@${REFRESH}Hz virtual primary mirror" >&2
+                    "$LOOMCTL" settings "{\"captureBackend\":\"virtualDisplayPrimaryMirror\",\"resolutionPreset\":\"custom\",\"customWidth\":${WIDTH},\"customHeight\":${HEIGHT},\"fps\":${REFRESH}}" >/dev/null
+                fi
+            fi
             patch_json="$(python3 - "$PREFER_WIRED" "$HOST_INTERP" "$HOST_INTERP_FPS" "$VIEWER_FG" "$FLOW_SCALE" "$CUT_THRESHOLD" "$GRACE_SECONDS" <<'PY'
 import json, sys
 prefer_wired, host_interp, host_fps, viewer_fg, flow_scale, cut_thr, grace = sys.argv[1:8]
@@ -236,6 +262,8 @@ PY
 )"
             "$LOOMCTL" settings "$patch_json" >/dev/null
             "$LOOMCTL" restart >/dev/null
+            # Wait briefly so macOS completes virtual primary promotion + hardware mirror before GTA V queries DXGI.
+            sleep 1
             launch_json="$("$LOOMCTL" viewer launch "$REMOTE_HOST")"
             python3 - "$launch_json" <<'PY'
 import json, sys
@@ -244,7 +272,7 @@ st = d.get("state", {})
 s = st.get("settings", {})
 print(
     f"Loom UI synced: ok={d.get('ok')} lifecycle={st.get('lifecycle')} "
-    f"res={st.get('resolvedWidth')}x{st.get('resolvedHeight')} "
+    f"backend={s.get('captureBackend')} res={st.get('resolvedWidth')}x{st.get('resolvedHeight')} "
     f"pacing={s.get('viewerPacing')} wired={s.get('preferWiredEthernet')} "
     f"hostInterp={s.get('hostFrameInterpolation')} viewerFG={s.get('viewerFrameGeneration')} "
     f"remote={st.get('remoteLaunchMessage') or d.get('message')}"
@@ -255,6 +283,10 @@ PY
         fi
     fi
 fi
+
+echo ""
+echo "=== 3. GTA V stream resolution target (${WIDTH}x${HEIGHT} @ ${REFRESH}Hz, Windowed=${WINDOWED} for ${REMOTE_HOST}) ==="
+patch_gtav_settings "$CHECK_ONLY"
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
     echo ""
