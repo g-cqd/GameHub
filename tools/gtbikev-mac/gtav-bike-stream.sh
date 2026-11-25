@@ -179,14 +179,13 @@ echo "=== 1. Check GTBikeV mod stack ==="
 "$HUB" quickstart gtav-bike --check
 
 if [ "$CHECK_ONLY" -eq 0 ]; then
-    # Start BLE Bridge and pre-flight Screen Recording access BEFORE GTA V launches so
-    # GTBikeV screenshots work via ScreenCaptureKit without mid-game permission prompts.
+    # Start BLE Bridge and pre-flight Screen Recording access BEFORE GTA V launches using
+    # the stateless sideband control port (47111) so active BLE sessions on 47110 are never touched.
     "$HUB" ble-bridge start >/dev/null 2>&1 || true
     python3 - <<'PY' >/dev/null 2>&1 || true
 import socket
-s = socket.create_connection(("127.0.0.1", 47110), timeout=2.0)
+s = socket.create_connection(("127.0.0.1", 47111), timeout=2.0)
 f = s.makefile("rwb", buffering=0)
-_ = f.readline()
 f.write(b"SCREENCAP_REQUEST 1\n")
 _ = f.readline()
 s.close()

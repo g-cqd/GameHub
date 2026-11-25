@@ -100,6 +100,7 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         let ok = withUnsafePointer(to: &sa) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         guard ok == 0, listen(fd, 4) == 0 else { log("cannot listen on 127.0.0.1:\(port): \(String(cString: strerror(errno)))"); exit(1) }
         log("listening on 127.0.0.1:\(port)")
+        startControlSocket()
         Thread.detachNewThread { [self] in
             while true {
                 let c = accept(fd, nil, nil)
@@ -123,6 +124,73 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
                 Thread.detachNewThread { self.readLoop(c, gen) }
             }
         }
+    }
+
+    /// Dedicated sideband control port (`port + 1`, default `127.0.0.1:47111`) for stateless
+    /// status/permission/screenshot queries from GTBikeV Launcher or CLI tools. Never replaces
+    /// or disturbs the active single-client BLE session on `port` (`47110`).
+    private func startControlSocket() {
+        let ctrlPort = port &+ 1
+        let cfd = socket(AF_INET, SOCK_STREAM, 0)
+        guard cfd >= 0 else { return }
+        var one: Int32 = 1
+        setsockopt(cfd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var sa = sockaddr_in()
+        sa.sin_family = sa_family_t(AF_INET)
+        sa.sin_port = ctrlPort.bigEndian
+        sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let ok = withUnsafePointer(to: &sa) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(cfd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard ok == 0, listen(cfd, 8) == 0 else {
+            close(cfd)
+            log("control port 127.0.0.1:\(ctrlPort) unavailable: \(String(cString: strerror(errno)))")
+            return
+        }
+        log("control port listening on 127.0.0.1:\(ctrlPort)")
+        Thread.detachNewThread { [self] in
+            while true {
+                let c = accept(cfd, nil, nil)
+                if c < 0 { continue }
+                var nosig: Int32 = 1
+                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &nosig, socklen_t(MemoryLayout<Int32>.size))
+                Thread.detachNewThread { self.handleControlClient(c) }
+            }
+        }
+    }
+
+    private func handleControlClient(_ fd: Int32) {
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = read(fd, &buf, buf.count)
+        guard n > 0 else { return }
+        let line = String(decoding: buf[0..<n], as: UTF8.self)
+            .split(whereSeparator: \.isNewline)
+            .first
+            .map(String.init)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let t = line.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        guard let cmd = t.first else { return }
+        let reqId = t.count >= 2 ? t[1] : "1"
+        let replyLine: String
+        switch cmd {
+        case "SCREENCAP_STATUS":
+            let granted = CGPreflightScreenCaptureAccess()
+            replyLine = "R \(reqId) \(granted ? "OK 1" : "OK 0")\n"
+        case "SCREENCAP_REQUEST":
+            let granted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+            replyLine = "R \(reqId) \(granted ? "OK 1" : "OK 0")\n"
+        case "PING":
+            replyLine = "PONG\n"
+        default:
+            replyLine = "R \(reqId) ERR unsupported\n"
+        }
+        let bytes = Array(replyLine.utf8)
+        _ = bytes.withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
     }
 
     func readLoop(_ fd: Int32, _ gen: Int) {

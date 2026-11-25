@@ -407,11 +407,12 @@ final class BikeLauncherModel {
 
     private static func queryBridgeScreenCapture(requestAccess: Bool) async -> Bool {
         let cmd = requestAccess ? "SCREENCAP_REQUEST" : "SCREENCAP_STATUS"
+        // Always query the dedicated stateless sideband port (47111) so we NEVER displace
+        // GTA5.exe / GTBikeV's live single-client BLE session on port 47110.
         let script = """
             import socket
-            s = socket.create_connection(("127.0.0.1", 47110), timeout=2.0)
+            s = socket.create_connection(("127.0.0.1", 47111), timeout=2.0)
             f = s.makefile("rwb", buffering=0)
-            _ = f.readline()
             f.write(b"\(cmd) 1\\n")
             line = f.readline().decode("utf-8", "ignore").strip()
             s.close()
