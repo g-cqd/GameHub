@@ -214,7 +214,7 @@ PY
         fi
     else
         if [ -x "$LOOMCTL" ]; then
-            "$LOOMCTL" preset "$LOOM_PRESET" >/dev/null
+            "$LOOMCTL" preset "$LOOM_PRESET" --no-restart >/dev/null
             patch_json="$(python3 - "$PREFER_WIRED" "$HOST_INTERP" "$HOST_INTERP_FPS" "$VIEWER_FG" "$FLOW_SCALE" "$CUT_THRESHOLD" "$GRACE_SECONDS" <<'PY'
 import json, sys
 prefer_wired, host_interp, host_fps, viewer_fg, flow_scale, cut_thr, grace = sys.argv[1:8]
@@ -235,10 +235,11 @@ print(json.dumps(patch))
 PY
 )"
             "$LOOMCTL" settings "$patch_json" >/dev/null
-            "$LOOMCTL" start --ensure-app >/dev/null
-            "$LOOMCTL" viewer launch "$REMOTE_HOST" | python3 - <<'PY'
+            "$LOOMCTL" restart >/dev/null
+            launch_json="$("$LOOMCTL" viewer launch "$REMOTE_HOST")"
+            python3 - "$launch_json" <<'PY'
 import json, sys
-d = json.load(sys.stdin)
+d = json.loads(sys.argv[1])
 st = d.get("state", {})
 s = st.get("settings", {})
 print(
