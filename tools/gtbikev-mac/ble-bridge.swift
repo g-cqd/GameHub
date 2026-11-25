@@ -27,6 +27,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import ScreenCaptureKit
+import Synchronization
 import UniformTypeIdentifiers
 
 let port: UInt16 = UInt16(ProcessInfo.processInfo.environment["BLE_BRIDGE_PORT"] ?? "") ?? 47110
@@ -101,6 +102,7 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         guard ok == 0, listen(fd, 4) == 0 else { log("cannot listen on 127.0.0.1:\(port): \(String(cString: strerror(errno)))"); exit(1) }
         log("listening on 127.0.0.1:\(port)")
         startControlSocket()
+        StravaProxyServer.shared.start(port: port &+ 2)
         Thread.detachNewThread { [self] in
             while true {
                 let c = accept(fd, nil, nil)
@@ -184,6 +186,9 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         case "SCREENCAP_REQUEST":
             let granted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
             replyLine = "R \(reqId) \(granted ? "OK 1" : "OK 0")\n"
+        case "STRAVA_STATUS":
+            let state = StravaProxyServer.shared.statusSummary()
+            replyLine = "R \(reqId) OK \(state)\n"
         case "PING":
             replyLine = "PONG\n"
         default:
@@ -543,6 +548,428 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         for r in pendingNotify.removeValue(forKey: k) ?? [] {
             reply(r, error == nil ? "OK" : "ERR \(error!.localizedDescription.replacingOccurrences(of: " ", with: "_"))")
         }
+    }
+}
+
+// MARK: - Local Strava OAuth & Token Proxy (127.0.0.1:47112)
+//
+// Replaces GTBikeV's inactive official Strava OAuth proxy (gtbikev.com) with the user's own
+// Strava API application ("olo GTA V"). Persists credentials and auto-refreshed OAuth tokens
+// in ~/.config/gtbikev/strava.env (chmod 0600, key=value lines — zero Foundation JSON).
+
+private struct StravaConfig: Sendable {
+    var clientId: String = "300854"
+    var clientSecret: String = ""
+    var accessToken: String = ""
+    var refreshToken: String = ""
+    var expiresAt: Int64 = 0
+    var athleteName: String = ""
+
+    var hasCredentials: Bool {
+        !clientId.isEmpty && !clientSecret.isEmpty
+    }
+
+    var isAuthorized: Bool {
+        hasCredentials && !refreshToken.isEmpty
+    }
+}
+
+private final class StravaProxyServer: @unchecked Sendable {
+    static let shared = StravaProxyServer()
+
+    static let configURL: URL = {
+        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        return home.appendingPathComponent(".config/gtbikev/strava.env")
+    }()
+
+    private let state = Mutex<StravaConfig>(StravaConfig())
+    private let portBox = Mutex<UInt16>(47112)
+
+    private init() {
+        let loaded = Self.loadConfigFromDisk()
+        state.withLock { $0 = loaded }
+    }
+
+    func start(port: UInt16) {
+        portBox.withLock { $0 = port }
+        let sfd = socket(AF_INET, SOCK_STREAM, 0)
+        guard sfd >= 0 else { return }
+        var one: Int32 = 1
+        setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var sa = sockaddr_in()
+        sa.sin_family = sa_family_t(AF_INET)
+        sa.sin_port = port.bigEndian
+        sa.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let ok = withUnsafePointer(to: &sa) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(sfd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard ok == 0, listen(sfd, 16) == 0 else {
+            close(sfd)
+            log("strava proxy 127.0.0.1:\(port) unavailable: \(String(cString: strerror(errno)))")
+            return
+        }
+        log("strava proxy listening on http://127.0.0.1:\(port)")
+        Thread.detachNewThread { [self] in
+            while true {
+                let c = accept(sfd, nil, nil)
+                if c < 0 { continue }
+                var nosig: Int32 = 1
+                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &nosig, socklen_t(MemoryLayout<Int32>.size))
+                Thread.detachNewThread { self.handleHTTPClient(c) }
+            }
+        }
+    }
+
+    func statusSummary() -> String {
+        let cfg = reloadFromDisk()
+        if !cfg.hasCredentials { return "unconfigured" }
+        if !cfg.isAuthorized { return "needs-auth" }
+        return cfg.athleteName.isEmpty ? "connected" : "connected:\(cfg.athleteName.replacingOccurrences(of: " ", with: "_"))"
+    }
+
+    private func reloadFromDisk() -> StravaConfig {
+        let loaded = Self.loadConfigFromDisk()
+        state.withLock { $0 = loaded }
+        return loaded
+    }
+
+    private static func loadConfigFromDisk() -> StravaConfig {
+        var cfg = StravaConfig()
+        guard let text = try? String(contentsOf: configURL, encoding: .utf8) else {
+            return cfg
+        }
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+            let val = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            switch key {
+            case "STRAVA_CLIENT_ID": cfg.clientId = val
+            case "STRAVA_CLIENT_SECRET": cfg.clientSecret = val
+            case "STRAVA_ACCESS_TOKEN": cfg.accessToken = val
+            case "STRAVA_REFRESH_TOKEN": cfg.refreshToken = val
+            case "STRAVA_EXPIRES_AT": cfg.expiresAt = Int64(val) ?? 0
+            case "STRAVA_ATHLETE": cfg.athleteName = val
+            default: break
+            }
+        }
+        return cfg
+    }
+
+    private static func saveConfigToDisk(_ cfg: StravaConfig) {
+        let dir = configURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lines = [
+            "# olo GTA V / GTBikeV personal Strava OAuth credentials (mode 0600)",
+            "STRAVA_CLIENT_ID=\(cfg.clientId)",
+            "STRAVA_CLIENT_SECRET=\(cfg.clientSecret)",
+            "STRAVA_ACCESS_TOKEN=\(cfg.accessToken)",
+            "STRAVA_REFRESH_TOKEN=\(cfg.refreshToken)",
+            "STRAVA_EXPIRES_AT=\(cfg.expiresAt)",
+            "STRAVA_ATHLETE=\(cfg.athleteName)",
+        ].joined(separator: "\n") + "\n"
+        try? lines.write(to: configURL, atomically: true, encoding: .utf8)
+        chmod(configURL.path, 0o600)
+    }
+
+    private func handleHTTPClient(_ fd: Int32) {
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 10, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        guard let req = Self.readHTTPRequest(fd) else { return }
+        let comps = URLComponents(string: "http://127.0.0.1\(req.target)")
+        let path = comps?.path ?? req.target
+        let queryItems = comps?.queryItems ?? []
+
+        switch (req.method, path) {
+        case ("GET", "/status"):
+            let cfg = reloadFromDisk()
+            let json = "{\"configured\":\(cfg.hasCredentials),\"connected\":\(cfg.isAuthorized),\"client_id\":\"\(Self.jsonEscape(cfg.clientId))\",\"athlete\":\"\(Self.jsonEscape(cfg.athleteName))\"}"
+            Self.sendHTTP(fd, status: "200 OK", contentType: "application/json", body: json)
+
+        case ("POST", "/connected"), ("GET", "/connected"):
+            handleConnectedEndpoint(fd: fd, body: req.body)
+
+        case ("GET", "/connect"):
+            handleConnectRedirect(fd: fd)
+
+        case ("GET", "/callback"):
+            handleOAuthCallback(fd: fd, queryItems: queryItems)
+
+        default:
+            Self.sendHTTP(fd, status: "404 Not Found", contentType: "text/plain", body: "Not found")
+        }
+    }
+
+    private func handleConnectedEndpoint(fd: Int32, body: String) {
+        let rockstarId = Self.extractJSONString(body, key: "rockstarId") ?? ""
+        var cfg = reloadFromDisk()
+
+        guard cfg.hasCredentials, cfg.isAuthorized else {
+            log("strava /connected: not yet authorized (clientId=\(cfg.clientId), hasSecret=\(!cfg.clientSecret.isEmpty), hasRefresh=\(!cfg.refreshToken.isEmpty))")
+            let json = "{\"rockstarId\":\"\(Self.jsonEscape(rockstarId))\",\"connected\":false,\"token\":\"\"}"
+            Self.sendHTTP(fd, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        let now = Int64(Date().timeIntervalSince1970)
+        if cfg.accessToken.isEmpty || cfg.expiresAt <= now + 120 {
+            if let refreshed = refreshTokenSync(cfg) {
+                cfg = refreshed
+                state.withLock { $0 = refreshed }
+                Self.saveConfigToDisk(refreshed)
+                log("strava token refreshed (expires_at=\(refreshed.expiresAt))")
+            } else {
+                log("strava token refresh failed")
+                let json = "{\"rockstarId\":\"\(Self.jsonEscape(rockstarId))\",\"connected\":false,\"token\":\"\"}"
+                Self.sendHTTP(fd, status: "200 OK", contentType: "application/json", body: json)
+                return
+            }
+        }
+
+        let json = "{\"rockstarId\":\"\(Self.jsonEscape(rockstarId))\",\"connected\":true,\"token\":\"\(Self.jsonEscape(cfg.accessToken))\"}"
+        Self.sendHTTP(fd, status: "200 OK", contentType: "application/json", body: json)
+    }
+
+    private func handleConnectRedirect(fd: Int32) {
+        let cfg = reloadFromDisk()
+        guard cfg.hasCredentials else {
+            let html = """
+            <!doctype html><html><body style="font-family:-apple-system,sans-serif;padding:40px;max-width:560px">
+            <h2>Strava Client Secret Required</h2>
+            <p>Enter your <b>olo GTA V</b> Strava Client Secret in <b>GTBikeV Launcher</b> (Strava section), then click <b>Connect Strava</b>.</p>
+            </body></html>
+            """
+            Self.sendHTTP(fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: html)
+            return
+        }
+        let listenPort = portBox.withLock { $0 }
+        let redirect = "http://localhost:\(listenPort)/callback"
+        let encodedRedirect = redirect.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? redirect
+        let authURL = "https://www.strava.com/oauth/authorize?client_id=\(cfg.clientId)&response_type=code&redirect_uri=\(encodedRedirect)&approval_prompt=force&scope=read,activity:write"
+        Self.sendHTTP(fd, status: "302 Found", contentType: "text/plain", body: "Redirecting to Strava...", extraHeaders: ["Location": authURL])
+    }
+
+    private func handleOAuthCallback(fd: Int32, queryItems: [URLQueryItem]) {
+        if let err = queryItems.first(where: { $0.name == "error" })?.value {
+            let html = "<!doctype html><html><body style=\"font-family:-apple-system,sans-serif;padding:40px\"><h2>Strava authorization canceled</h2><p>Error: \(err)</p></body></html>"
+            Self.sendHTTP(fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: html)
+            return
+        }
+        guard let code = queryItems.first(where: { $0.name == "code" })?.value, !code.isEmpty else {
+            Self.sendHTTP(fd, status: "400 Bad Request", contentType: "text/plain", body: "Missing OAuth code")
+            return
+        }
+        let cfg = reloadFromDisk()
+        guard cfg.hasCredentials else {
+            Self.sendHTTP(fd, status: "400 Bad Request", contentType: "text/plain", body: "Missing client secret in ~/.config/gtbikev/strava.env")
+            return
+        }
+        if let updated = exchangeAuthCodeSync(cfg, code: code) {
+            state.withLock { $0 = updated }
+            Self.saveConfigToDisk(updated)
+            log("strava OAuth authorized for athlete='\(updated.athleteName)' (expires_at=\(updated.expiresAt))")
+            let who = updated.athleteName.isEmpty ? "your Strava account" : updated.athleteName
+            let html = """
+            <!doctype html><html><body style="font-family:-apple-system,sans-serif;padding:40px;max-width:560px">
+            <h2>olo GTA V connected to Strava</h2>
+            <p>Authorized <b>\(who)</b> with <code>activity:write</code> permission.</p>
+            <p>You can close this tab — GTBikeV will now upload rides straight to Strava automatically.</p>
+            </body></html>
+            """
+            Self.sendHTTP(fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: html)
+        } else {
+            let html = """
+            <!doctype html><html><body style="font-family:-apple-system,sans-serif;padding:40px;max-width:560px">
+            <h2>Strava token exchange failed</h2>
+            <p>Double-check your Client ID and Client Secret in GTBikeV Launcher, and check <code>ble-bridge.log</code>.</p>
+            </body></html>
+            """
+            Self.sendHTTP(fd, status: "502 Bad Gateway", contentType: "text/html; charset=utf-8", body: html)
+        }
+    }
+
+    private func exchangeAuthCodeSync(_ cfg: StravaConfig, code: String) -> StravaConfig? {
+        let params = [
+            "client_id=\(Self.formEncode(cfg.clientId))",
+            "client_secret=\(Self.formEncode(cfg.clientSecret))",
+            "code=\(Self.formEncode(code))",
+            "grant_type=authorization_code",
+        ].joined(separator: "&")
+        return postTokenRequest(cfg, formBody: params)
+    }
+
+    private func refreshTokenSync(_ cfg: StravaConfig) -> StravaConfig? {
+        let params = [
+            "client_id=\(Self.formEncode(cfg.clientId))",
+            "client_secret=\(Self.formEncode(cfg.clientSecret))",
+            "refresh_token=\(Self.formEncode(cfg.refreshToken))",
+            "grant_type=refresh_token",
+        ].joined(separator: "&")
+        return postTokenRequest(cfg, formBody: params)
+    }
+
+    private func postTokenRequest(_ cfg: StravaConfig, formBody: String) -> StravaConfig? {
+        guard let url = URL(string: "https://www.strava.com/oauth/token") else { return nil }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data(formBody.utf8)
+        req.timeoutInterval = 15
+
+        let sem = DispatchSemaphore(value: 0)
+        let responseBox = Mutex<(Data?, Int, String?)>((nil, 0, nil))
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            responseBox.withLock { $0 = (data, code, err?.localizedDescription) }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 20)
+
+        let (data, status, errMsg) = responseBox.withLock { $0 }
+        guard let data, (200..<300).contains(status) else {
+            let text = data.map { String(decoding: $0, as: UTF8.self) } ?? (errMsg ?? "timeout")
+            log("strava oauth/token failed (HTTP \(status)): \(text)")
+            return nil
+        }
+        let body = String(decoding: data, as: UTF8.self)
+        guard let access = Self.extractJSONString(body, key: "access_token"), !access.isEmpty,
+              let refresh = Self.extractJSONString(body, key: "refresh_token"), !refresh.isEmpty
+        else {
+            log("strava oauth/token missing tokens in response")
+            return nil
+        }
+        var updated = cfg
+        updated.accessToken = access
+        updated.refreshToken = refresh
+        updated.expiresAt = Self.extractJSONInt64(body, key: "expires_at") ?? (Int64(Date().timeIntervalSince1970) + 18000)
+        if let first = Self.extractJSONString(body, key: "firstname") {
+            let last = Self.extractJSONString(body, key: "lastname") ?? ""
+            updated.athleteName = [first, last].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        return updated
+    }
+
+    private struct HTTPRequest {
+        let method: String
+        let target: String
+        let body: String
+    }
+
+    private static func readHTTPRequest(_ fd: Int32) -> HTTPRequest? {
+        var raw = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let headerSep = Data("\r\n\r\n".utf8)
+        var contentLength = 0
+        var headerEnd: Data.Index?
+
+        while raw.count < 65536 {
+            let n = read(fd, &buf, buf.count)
+            if n <= 0 { break }
+            raw.append(buf, count: n)
+            if headerEnd == nil, let range = raw.range(of: headerSep) {
+                headerEnd = range.upperBound
+                let headerText = String(decoding: raw[..<range.lowerBound], as: UTF8.self)
+                for line in headerText.split(whereSeparator: \.isNewline) {
+                    if line.lowercased().hasPrefix("content-length:") {
+                        let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                        contentLength = Int(val) ?? 0
+                    }
+                }
+            }
+            if let hEnd = headerEnd, raw.count - hEnd >= contentLength {
+                break
+            }
+        }
+        guard let hEnd = headerEnd else { return nil }
+        let headerText = String(decoding: raw[..<hEnd], as: UTF8.self)
+        guard let requestLine = headerText.split(whereSeparator: \.isNewline).first else { return nil }
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        let bodyData = raw[hEnd..<min(raw.count, hEnd + contentLength)]
+        return HTTPRequest(
+            method: String(parts[0]),
+            target: String(parts[1]),
+            body: String(decoding: bodyData, as: UTF8.self)
+        )
+    }
+
+    private static func sendHTTP(
+        _ fd: Int32,
+        status: String,
+        contentType: String,
+        body: String,
+        extraHeaders: [String: String] = [:]
+    ) {
+        let bodyBytes = Array(body.utf8)
+        var lines = [
+            "HTTP/1.1 \(status)",
+            "Content-Type: \(contentType)",
+            "Content-Length: \(bodyBytes.count)",
+            "Connection: close",
+        ]
+        for (k, v) in extraHeaders {
+            lines.append("\(k): \(v)")
+        }
+        let header = lines.joined(separator: "\r\n") + "\r\n\r\n"
+        let full = Array(header.utf8) + bodyBytes
+        var off = 0
+        while off < full.count {
+            let n = full[off...].withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
+            if n <= 0 { break }
+            off += n
+        }
+    }
+
+    private static func formEncode(_ s: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    private static func jsonEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+    }
+
+    private static func extractJSONString(_ text: String, key: String) -> String? {
+        let pattern = "\"\(key)\""
+        guard let keyRange = text.range(of: pattern) else { return nil }
+        guard let colon = text[keyRange.upperBound...].firstIndex(of: ":") else { return nil }
+        let afterColon = text[text.index(after: colon)...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        guard afterColon.first == "\"" else { return nil }
+        var idx = afterColon.index(after: afterColon.startIndex)
+        var out = ""
+        while idx < afterColon.endIndex {
+            let ch = afterColon[idx]
+            if ch == "\\" {
+                let next = afterColon.index(after: idx)
+                guard next < afterColon.endIndex else { break }
+                out.append(afterColon[next])
+                idx = afterColon.index(after: next)
+            } else if ch == "\"" {
+                return out
+            } else {
+                out.append(ch)
+                idx = afterColon.index(after: idx)
+            }
+        }
+        return nil
+    }
+
+    private static func extractJSONInt64(_ text: String, key: String) -> Int64? {
+        let pattern = "\"\(key)\""
+        guard let keyRange = text.range(of: pattern) else { return nil }
+        guard let colon = text[keyRange.upperBound...].firstIndex(of: ":") else { return nil }
+        let afterColon = text[text.index(after: colon)...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        let digits = afterColon.prefix(while: { $0.isNumber || $0 == "-" })
+        return Int64(digits)
     }
 }
 

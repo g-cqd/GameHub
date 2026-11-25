@@ -103,6 +103,9 @@ final class BikeLauncherModel {
     static let loomCtl = "/Users/gc/Developer/g-cqd/Loom/Scripts/loomctl.sh"
     static let settingsXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml"
     static let backupXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml.pre-stream.bak"
+    static let activitiesDir = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/Activities"
+    static let stravaEnvURL: URL = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        .appendingPathComponent(".config/gtbikev/strava.env")
 
     // Live status
     var gtaRunning = false
@@ -112,6 +115,14 @@ final class BikeLauncherModel {
     var loomSummary = "Checking…"
     var settingsMode: SettingsMode = .missing
     var hasBackup = false
+
+    // Personal Strava ("olo GTA V") OAuth state
+    var stravaClientId = "300854"
+    var stravaClientSecret = ""
+    var stravaConnected = false
+    var stravaAthlete = ""
+    var showStravaSetup = false
+    var pendingFitFiles: [String] = []
 
     // User-configurable launch options (persisted)
     var remoteHost: String = UserDefaults.standard.string(forKey: "bike.remoteHost") ?? "mm18.local" {
@@ -145,6 +156,7 @@ final class BikeLauncherModel {
     private var refreshTask: Task<Void, Never>?
 
     init() {
+        loadStravaConfig()
         startPolling()
     }
 
@@ -194,6 +206,10 @@ final class BikeLauncherModel {
         } else {
             bridgeScreenCaptureGranted = false
         }
+
+        // 2c. Reload local Strava OAuth state & recent FIT files
+        loadStravaConfig()
+        pendingFitFiles = Self.listSavedFitFiles()
 
         // 3. Query Loom live control server (non-blocking, short timeout)
         if let url = URL(string: "http://127.0.0.1:48080/api/state") {
@@ -355,6 +371,172 @@ final class BikeLauncherModel {
 
     func openLoomApp() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Loom.app"))
+    }
+
+    // MARK: - Personal Strava ("olo GTA V") Integration
+
+    func loadStravaConfig() {
+        guard let text = try? String(contentsOf: Self.stravaEnvURL, encoding: .utf8) else {
+            stravaConnected = false
+            stravaAthlete = ""
+            return
+        }
+        var cid = stravaClientId
+        var secret = ""
+        var refresh = ""
+        var athlete = ""
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard let eq = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+            let val = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            switch key {
+            case "STRAVA_CLIENT_ID": if !val.isEmpty { cid = val }
+            case "STRAVA_CLIENT_SECRET": secret = val
+            case "STRAVA_REFRESH_TOKEN": refresh = val
+            case "STRAVA_ATHLETE": athlete = val
+            default: break
+            }
+        }
+        stravaClientId = cid
+        if stravaClientSecret.isEmpty { stravaClientSecret = secret }
+        stravaConnected = !cid.isEmpty && !secret.isEmpty && !refresh.isEmpty
+        stravaAthlete = athlete
+    }
+
+    func saveStravaCredentialsAndConnect() async {
+        await runExclusive {
+            lastError = nil
+            let cid = stravaClientId.trimmingCharacters(in: .whitespacesAndNewlines)
+            let secret = stravaClientSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cid.isEmpty, !secret.isEmpty else {
+                lastError = "Enter both Client ID and Client Secret first"
+                statusMessage = "Missing Strava credentials"
+                return
+            }
+
+            // Preserve any existing refresh/access tokens unless client_id changed.
+            var existingRefresh = ""
+            var existingAccess = ""
+            var existingExpires = "0"
+            var existingAthlete = ""
+            var existingCid = ""
+            if let text = try? String(contentsOf: Self.stravaEnvURL, encoding: .utf8) {
+                for rawLine in text.split(whereSeparator: \.isNewline) {
+                    let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard let eq = line.firstIndex(of: "=") else { continue }
+                    let k = String(line[..<eq]).trimmingCharacters(in: .whitespaces)
+                    let v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                    switch k {
+                    case "STRAVA_CLIENT_ID": existingCid = v
+                    case "STRAVA_REFRESH_TOKEN": existingRefresh = v
+                    case "STRAVA_ACCESS_TOKEN": existingAccess = v
+                    case "STRAVA_EXPIRES_AT": existingExpires = v
+                    case "STRAVA_ATHLETE": existingAthlete = v
+                    default: break
+                    }
+                }
+            }
+            if existingCid != cid {
+                existingRefresh = ""
+                existingAccess = ""
+                existingExpires = "0"
+                existingAthlete = ""
+            }
+
+            let dir = Self.stravaEnvURL.deletingLastPathComponent()
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let content = [
+                "# olo GTA V / GTBikeV personal Strava OAuth credentials (mode 0600)",
+                "STRAVA_CLIENT_ID=\(cid)",
+                "STRAVA_CLIENT_SECRET=\(secret)",
+                "STRAVA_ACCESS_TOKEN=\(existingAccess)",
+                "STRAVA_REFRESH_TOKEN=\(existingRefresh)",
+                "STRAVA_EXPIRES_AT=\(existingExpires)",
+                "STRAVA_ATHLETE=\(existingAthlete)",
+            ].joined(separator: "\n") + "\n"
+            do {
+                try content.write(to: Self.stravaEnvURL, atomically: true, encoding: .utf8)
+                chmod(Self.stravaEnvURL.path, 0o600)
+            } catch {
+                lastError = "Could not save ~/.config/gtbikev/strava.env: \(error.localizedDescription)"
+                statusMessage = "Strava config save failed"
+                return
+            }
+
+            statusMessage = "Starting BLE Bridge Strava proxy & opening browser…"
+            _ = await CommandRunner.run(Self.hubCLI, arguments: ["ble-bridge", "start"])
+            try? await Task.sleep(for: .milliseconds(400))
+            if let url = URL(string: "http://127.0.0.1:47112/connect") {
+                NSWorkspace.shared.open(url)
+            }
+            statusMessage = "Approve 'olo GTA V' in your browser to finish Strava setup"
+            await refresh()
+        }
+    }
+
+    func uploadLatestFitToStrava() async {
+        await runExclusive {
+            lastError = nil
+            guard let latest = Self.listSavedFitFiles().first else {
+                statusMessage = "No .fit files found in Activities/"
+                return
+            }
+            statusMessage = "Requesting fresh Strava token…"
+            _ = await CommandRunner.run(Self.hubCLI, arguments: ["ble-bridge", "start"])
+            try? await Task.sleep(for: .milliseconds(300))
+
+            guard let tokenURL = URL(string: "http://127.0.0.1:47112/connected") else { return }
+            var req = URLRequest(url: tokenURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data("{\"rockstarId\":\"launcher\"}".utf8)
+            req.timeoutInterval = 15
+
+            guard let (data, resp) = try? await URLSession.shared.data(for: req),
+                  (resp as? HTTPURLResponse)?.statusCode == 200,
+                  let body = String(data: data, encoding: .utf8),
+                  let token = Self.extractJSONString(body, key: "token"),
+                  !token.isEmpty
+            else {
+                lastError = "Strava not authorized yet — click Connect Strava first"
+                statusMessage = "Strava upload skipped"
+                return
+            }
+
+            let filePath = (Self.activitiesDir as NSString).appendingPathComponent(latest)
+            let rideName = "olo GTA V Ride (\(latest.replacingOccurrences(of: ".fit", with: "")))"
+            statusMessage = "Uploading \(latest) to Strava…"
+            let res = await CommandRunner.run(
+                "/usr/bin/curl",
+                arguments: [
+                    "-sS", "-w", "\nHTTP %{http_code}",
+                    "-X", "POST", "https://www.strava.com/api/v3/uploads",
+                    "-H", "Authorization: Bearer \(token)",
+                    "-F", "data_type=fit",
+                    "-F", "sport_type=VirtualRide",
+                    "-F", "name=\(rideName)",
+                    "-F", "file=@\(filePath)",
+                ]
+            )
+            recentLog = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if res.status == 0 && (res.output.contains("HTTP 201") || res.output.contains("HTTP 200")) {
+                statusMessage = "Uploaded \(latest) to Strava"
+            } else {
+                lastError = "Strava upload returned an error — see Last Output"
+                statusMessage = "Strava upload failed"
+            }
+            await refresh()
+        }
+    }
+
+    private static func listSavedFitFiles() -> [String] {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(atPath: activitiesDir) else { return [] }
+        return items
+            .filter { $0.lowercased().hasSuffix(".fit") }
+            .sorted(by: >)
     }
 
     // MARK: - Lightweight Parsers (zero Foundation JSON dependency)
@@ -520,6 +702,63 @@ struct BikeLauncherWindow: View {
                     color: model.loomLifecycle == "live" ? .green : .secondary
                 )
             }
+
+            // Personal Strava ("olo GTA V") bar
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(model.stravaConnected ? Color.orange : Color.secondary)
+                        .frame(width: 8, height: 8)
+                    Text(
+                        model.stravaConnected
+                            ? "Strava (olo GTA V): Connected\(model.stravaAthlete.isEmpty ? "" : " · \(model.stravaAthlete)")"
+                            : "Strava (olo GTA V): Setup needed"
+                    )
+                    .font(.caption.weight(.medium))
+                    Spacer()
+                    if model.stravaConnected && !model.pendingFitFiles.isEmpty {
+                        Button("Upload Last FIT") {
+                            Task { await model.uploadLatestFitToStrava() }
+                        }
+                        .disabled(model.isBusy)
+                        .help("Upload \(model.pendingFitFiles.first ?? "latest .fit") to Strava now")
+                    }
+                    Button(model.showStravaSetup ? "Hide" : (model.stravaConnected ? "Re-auth" : "Setup")) {
+                        model.showStravaSetup.toggle()
+                    }
+                }
+                .controlSize(.small)
+
+                if model.showStravaSetup {
+                    HStack {
+                        Text("Client ID")
+                            .frame(width: 90, alignment: .leading)
+                        TextField("300854", text: $model.stravaClientId)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Text("Client Secret")
+                            .frame(width: 90, alignment: .leading)
+                        SecureField("Paste Strava Client Secret", text: $model.stravaClientSecret)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Text("Saved locally to ~/.config/gtbikev/strava.env (0600)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Save & Connect Strava") {
+                            Task { await model.saveStravaCredentialsAndConnect() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(model.isBusy || model.stravaClientSecret.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                    .controlSize(.small)
+                }
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 8))
 
             Divider()
 

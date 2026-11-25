@@ -98,6 +98,13 @@ internal static class Program
         var deinitMethod = scriptType.Methods.First(m => m.Name == "DeinitializeMod" && m.Parameters.Count == 0);
         PatchDeinitializeModYield(deinitMethod);
 
+        // 5. Redirect GTBikeV.Network.StravaAPI endpoints from the inactive official gtbikev.com
+        //    Strava OAuth proxy to our local BLE Bridge Strava proxy (http://127.0.0.1:47112),
+        //    which authenticates via the user's personal Strava API app (e.g. "olo GTA V").
+        var stravaType = module.GetType("GTBikeV.Network.StravaAPI");
+        if (stravaType != null)
+            PatchStravaEndpoints(stravaType);
+
         string? outDir = Path.GetDirectoryName(outputPath);
         if (!string.IsNullOrEmpty(outDir))
             Directory.CreateDirectory(outDir);
@@ -434,5 +441,44 @@ internal static class Program
             Console.WriteLine($"  {method.FullName}: Yield loop not found (already patched?)");
         else
             Console.WriteLine($"  Patched {method.FullName}: removed blocking Script.Yield() loop ({patched} site)");
+    }
+
+    private static void PatchStravaEndpoints(TypeDefinition stravaType)
+    {
+        const string localConnected = "http://127.0.0.1:47112/connected?gtbikevkey=local";
+        const string localConnect = "http://127.0.0.1:47112/connect?gtbikevkey=local";
+
+        int patched = 0;
+        var allTypes = new List<TypeDefinition> { stravaType };
+        allTypes.AddRange(stravaType.NestedTypes);
+
+        foreach (var t in allTypes)
+        {
+            foreach (var m in t.Methods)
+            {
+                if (!m.HasBody) continue;
+                foreach (var ins in m.Body.Instructions)
+                {
+                    if (ins.OpCode == OpCodes.Ldstr && ins.Operand is string s)
+                    {
+                        if (s.Contains("gtbikevstravalink/v1/connected", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ins.Operand = localConnected;
+                            patched++;
+                        }
+                        else if (s.Contains("gtbikevstravalink/v1/connect", StringComparison.OrdinalIgnoreCase))
+                        {
+                            ins.Operand = localConnect;
+                            patched++;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (patched == 0)
+            Console.WriteLine("  GTBikeV.Network.StravaAPI: endpoints not found (already patched?)");
+        else
+            Console.WriteLine($"  Patched GTBikeV.Network.StravaAPI: redirected {patched} endpoint(s) to http://127.0.0.1:47112");
     }
 }
