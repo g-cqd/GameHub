@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Tests for GameHub registered quick starts (e.g. GTA V with GTBikeV)."""
+
+import importlib.machinery
+import os
+import tempfile
+import unittest
+from pathlib import Path
+
+hub = importlib.machinery.SourceFileLoader("hub", os.path.join(os.path.dirname(__file__), "..", "hub")).load_module()
+
+
+class QuickStartTests(unittest.TestCase):
+
+    def test_gtav_bike_quickstart_resolves_by_name_and_aliases(self):
+        for query in ("gtav-bike", "gtbikev", "gtabike", "gta5-bike", "GTAV_Bike"):
+            key, spec = hub.resolve_quickstart(query)
+            self.assertEqual(key, "gtav-bike")
+            self.assertEqual(spec["game"], "GTAV")
+            self.assertTrue(spec["ble_bridge"])
+
+    def test_unknown_quickstart_returns_none(self):
+        self.assertEqual(hub.resolve_quickstart("nonexistent"), (None, None))
+
+    def test_quickstart_missing_checks_required_mod_files(self):
+        _, spec = hub.resolve_quickstart("gtav-bike")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            missing = hub.quickstart_missing(root, spec)
+            self.assertEqual(set(missing), set(spec["requires"]))
+            for rel in spec["requires"]:
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"ok")
+            self.assertEqual(hub.quickstart_missing(root, spec), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

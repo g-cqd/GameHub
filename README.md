@@ -12,8 +12,9 @@ external inputs and are not in this repository. Game data and the runtime live o
 
 ```sh
 launcher/hub list                       # discovered games, their launcher, and whether each is known to work
-launcher/hub play <game>                # e.g. aoa, bf3, nfs, gtav: starts the launcher, then the game
-launcher/hub start steam|ea|ubisoft|epic
+launcher/hub play <game>                # e.g. aoa, bf3, nfs, gtav, rdr2: starts the launcher, then the game
+launcher/hub quickstart gtav-bike       # one-shot GTA V + GTBikeV smart-trainer mod (verifies mod files + starts BLE bridge)
+launcher/hub start steam|ea|ubisoft|epic|rockstar
 launcher/hub status | stop | doctor
 launcher/hub play <game> --metalfx 1.5  # DXMT MetalFX spatial upscaling (factor above 1.0, at most 2.0)
 ```

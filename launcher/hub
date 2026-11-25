@@ -3,12 +3,13 @@
 
   hub list                       installed games, which launcher each needs, and how well it is known to work
   hub play <game> [options]      start the right launcher (if needed) and the game
-  hub start <steam|ea|ubisoft|rockstar>   start only a launcher
+  hub start <steam|ea|ubisoft|epic|rockstar>   start only a launcher
   hub status                     what is running in the prefix
   hub stop [game]                stop one game, or everything in the prefix (wineserver -k)
   hub trim epic                  stop the Epic launcher's processes while a game runs, to free memory (the game keeps running)
   hub doctor                     check volume, runtimes, prefix and launcher registrations
   hub ble-bridge [start|stop|status]   the Mac Bluetooth bridge GTBikeV uses (see tools/gtbikev-mac/README.md)
+  hub quickstart [name]          list registered quick starts, or run one (e.g. `hub quickstart gtav-bike`)
 
 <game> is an alias (aoa, bf4, nfs, ...), a Steam app id, or any part of the name.
 Options for play: --restart (stop what runs in the prefix first), --runtime NAME, --metalfx [FACTOR],
@@ -80,8 +81,22 @@ ALIASES = {
     "bf3": "Battlefield 3", "bf4": "Battlefield 4", "bf1": "Battlefield 1", "bfv": "Battlefield V",
     "nfs": "Need for Speed", "nfs2015": "Need for Speed", "c3": "Crysis 3", "f124": "F1 24",
     "rdr2": "Red Dead Redemption 2", "reddead": "Red Dead Redemption 2",
+    "gtav": "GTAV", "gta5": "GTAV", "gtbikev": "GTAV", "gtav-bike": "GTAV", "gtabike": "GTAV",
     "c2r": "2096600", "crysis2": "2096600", "c2": "2096600",
     "fc2": "Far Cry 2", "fc3": "Far Cry 3", "acu": "Assassin's Creed Unity", "wd2": "WATCH_DOGS2",
+}
+
+# Named one-shot quick starts: each wraps a known-good game launch plus any required mod preflight checks.
+QUICKSTARTS = {
+    "gtav-bike": dict(
+        game="GTAV",
+        aliases=("gtbikev", "gtabike", "gta5-bike"),
+        description="GTA V with GTBikeV smart-trainer mod (ScriptHookV + SHVDN + CoreBluetooth BLE bridge + DX11)",
+        requires=("ScriptHookV.dll", "dinput8.dll", "ScriptHookVDotNet.asi", "Scripts/GTBikeV.dll",
+                  "Scripts/BLE_Receiver.dll", "Scripts/BLE_Receiver.dll.winrt", "Scripts/ANT_Receiver.dll",
+                  "GTA5.exe.config"),
+        ble_bridge=True,
+    ),
 }
 # Per-game settings kept across sessions: (settings file inside the prefix, golden copy in this repo)
 SETTINGS = {"318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini")}
@@ -1457,6 +1472,58 @@ def start_ble_bridge():
     return bool(ok)
 
 
+def resolve_quickstart(name):
+    q = norm(name)
+    for key, spec in QUICKSTARTS.items():
+        if norm(key) == q or any(norm(a) == q for a in spec.get("aliases", ())):
+            return key, spec
+    return None, None
+
+
+def quickstart_missing(game_dir, spec):
+    if not game_dir:
+        return list(spec.get("requires", ()))
+    return [rel for rel in spec.get("requires", ()) if not (game_dir / rel).exists()]
+
+
+def cmd_quickstart(args):
+    games = discover()
+    if not args.name or args.list:
+        rows = [("QUICKSTART", "GAME", "STATE", "DESCRIPTION")]
+        for key, spec in sorted(QUICKSTARTS.items()):
+            try:
+                g = find_game(games, spec["game"])
+            except SystemExit:
+                g = None
+            missing = quickstart_missing(g.path if g else None, spec) if (g and g.installed) else ["game not installed"]
+            state = "ready" if not missing else f"missing: {', '.join(missing[:3])}"
+            aliases = spec.get("aliases", ())
+            label = f"{key} ({', '.join(aliases)})" if aliases else key
+            rows.append((label, spec["game"], state, spec["description"]))
+        w = [max(len(r[i]) for r in rows) for i in range(3)]
+        for r in rows:
+            print("  ".join(r[i].ljust(w[i]) for i in range(3)) + "  " + r[3])
+        return
+    key, spec = resolve_quickstart(args.name)
+    if not spec:
+        die(f"unknown quickstart '{args.name}' (known: {', '.join(sorted(QUICKSTARTS))})")
+    g = find_game(games, spec["game"])
+    if not g.installed:
+        die(f"quickstart '{key}': {g.name} is not installed")
+    missing = quickstart_missing(g.path, spec)
+    if missing:
+        die(f"quickstart '{key}': missing mod files under {g.path}: {', '.join(missing)} (see tools/gtbikev-mac/README.md)")
+    if args.check:
+        bridge = "running" if ble_bridge_pids() else ("built" if (BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge").exists() else "not built yet")
+        print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (BLE bridge: {bridge})")
+        return
+    if spec.get("ble_bridge"):
+        if not start_ble_bridge():
+            die(f"quickstart '{key}': BLE bridge failed to start")
+    args.game = spec["game"]
+    play(args)
+
+
 def cmd_ble_bridge(args):
     if args.action == "stop":
         for pid in ble_bridge_pids():
@@ -1686,6 +1753,11 @@ def main():
     sub.add_parser("doctor").set_defaults(f=cmd_doctor)
     p = sub.add_parser("ble-bridge", help="the Mac Bluetooth bridge for GTBikeV (started by `hub play gtav` when installed)")
     p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_ble_bridge)
+    p = sub.add_parser("quickstart", aliases=["qs"], help="list or run registered quick starts (e.g. `hub quickstart gtav-bike`)")
+    p.add_argument("name", nargs="?"); p.add_argument("--list", action="store_true"); p.add_argument("--check", action="store_true")
+    common(p)
+    p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true")
+    p.set_defaults(f=cmd_quickstart)
     p = sub.add_parser("_keep"); p.add_argument("gid"); p.set_defaults(f=lambda a: keep_settings(a.gid))
     p = sub.add_parser("_activate"); p.add_argument("pid"); p.add_argument("delay")
     p.set_defaults(f=lambda a: activate_later(a.pid, a.delay))
