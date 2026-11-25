@@ -9,12 +9,13 @@
   hub trim epic                  stop the Epic launcher's processes while a game runs, to free memory (the game keeps running)
   hub doctor                     check volume, runtimes, prefix and launcher registrations
   hub ble-bridge [start|stop|status]   the Mac Bluetooth bridge GTBikeV uses (see tools/gtbikev-mac/README.md)
-  hub quickstart [name]          list registered quick starts, or run one (e.g. `hub quickstart gtav-bike`)
+  hub quickstart [name]          list registered quick starts, or run one (e.g. `hub quickstart gtav` / `gtav-bike`)
 
 <game> is an alias (aoa, bf4, nfs, ...), a Steam app id, or any part of the name.
 Options for play: --restart (stop what runs in the prefix first), --runtime NAME, --metalfx [FACTOR],
   --dxgi wined3d (AoA backend), --debug SPEC (WINEDEBUG), --no-wait, --force (known-blocked games),
-  --keep-launcher (do not stop the Epic launcher 90 s after an Epic game started; see `hub trim`).
+  --keep-launcher (do not stop the Epic launcher 90 s after an Epic game started; see `hub trim`),
+  --mod NAME (enable a registered mod stack for this launch, e.g. `--mod gtbikev` for GTA V; without `--mod`, GTA V runs vanilla).
 
 Layout (HUB_ROOT, default /Volumes/ExT2/GameHub): Prefix/ (one prefix), Runtimes/, Library/{Steam,Ubisoft,Epic}, "EA Games"/,
 Hub/{Logs,State,Home,Temp}. This script and launcher/settings live in the repo; nothing else is needed from it on ExT2.
@@ -81,20 +82,44 @@ ALIASES = {
     "bf3": "Battlefield 3", "bf4": "Battlefield 4", "bf1": "Battlefield 1", "bfv": "Battlefield V",
     "nfs": "Need for Speed", "nfs2015": "Need for Speed", "c3": "Crysis 3", "f124": "F1 24",
     "rdr2": "Red Dead Redemption 2", "reddead": "Red Dead Redemption 2",
-    "gtav": "GTAV", "gta5": "GTAV", "gtbikev": "GTAV", "gtav-bike": "GTAV", "gtabike": "GTAV",
+    "gtav": "GTAV", "gta5": "GTAV",
     "c2r": "2096600", "crysis2": "2096600", "c2": "2096600",
     "fc2": "Far Cry 2", "fc3": "Far Cry 3", "acu": "Assassin's Creed Unity", "wd2": "WATCH_DOGS2",
 }
 
-# Named one-shot quick starts: each wraps a known-good game launch plus any required mod preflight checks.
+# Per-game mod stacks that can be toggled cleanly per launch without moving or deleting files on disk.
+# For GTA V, ScriptHookV / ScriptHookVDotNet / GTBikeV all enter through native `dinput8.dll` (the ASI loader).
+# Switching `HKCU\Software\Wine\AppDefaults\GTA5.exe\DllOverrides` `dinput8` between `native,builtin` (modded) and
+# `builtin` (vanilla) keeps every mod file in place while cleanly loading or bypassing the entire ASI/SHVDN stack.
+GAME_MODS = {
+    "GTAV": {
+        "gtbikev": dict(
+            exe="GTA5.exe",
+            dll_overrides={"dinput8": ("native,builtin", "builtin")},
+            ble_bridge=True,
+            requires=("ScriptHookV.dll", "dinput8.dll", "ScriptHookVDotNet.asi", "Scripts/GTBikeV.dll",
+                      "Scripts/BLE_Receiver.dll", "Scripts/BLE_Receiver.dll.winrt", "Scripts/ANT_Receiver.dll",
+                      "GTA5.exe.config"),
+        ),
+    },
+}
+
+# Named one-shot quick starts: each wraps a known-good game launch plus optional mod stack selection.
 QUICKSTARTS = {
+    "gtav": dict(
+        game="GTAV",
+        mod=None,
+        aliases=("gta5", "gtav-vanilla", "gta5-vanilla"),
+        description="GTA V vanilla (clean launch, bypasses ScriptHookV / GTBikeV via builtin dinput8)",
+        requires=(),
+        ble_bridge=False,
+    ),
     "gtav-bike": dict(
         game="GTAV",
+        mod="gtbikev",
         aliases=("gtbikev", "gtabike", "gta5-bike"),
         description="GTA V with GTBikeV smart-trainer mod (ScriptHookV + SHVDN + CoreBluetooth BLE bridge + DX11)",
-        requires=("ScriptHookV.dll", "dinput8.dll", "ScriptHookVDotNet.asi", "Scripts/GTBikeV.dll",
-                  "Scripts/BLE_Receiver.dll", "Scripts/BLE_Receiver.dll.winrt", "Scripts/ANT_Receiver.dll",
-                  "GTA5.exe.config"),
+        requires=GAME_MODS["GTAV"]["gtbikev"]["requires"],
         ble_bridge=True,
     ),
 }
@@ -1282,13 +1307,61 @@ def stop_all(rt=None):
 
 # ---------------------------------------------------------------- play
 
+def game_mod_override_changes(game_name, mod_name):
+    """Return [(exe, dll, mode), ...] to apply in `HKCU\\Software\\Wine\\AppDefaults\\<exe>\\DllOverrides`
+    before launching `game_name` with `mod_name` (None for vanilla). Empty for games without toggleable mods."""
+    mods = GAME_MODS.get(game_name)
+    if not mods:
+        return []
+    if mod_name is not None and mod_name not in mods:
+        die(f"unknown mod '{mod_name}' for {game_name} (known: {', '.join(sorted(mods))})")
+    changes = []
+    for name, spec in mods.items():
+        enabled = (name == mod_name)
+        for dll, (on_mode, off_mode) in spec.get("dll_overrides", {}).items():
+            changes.append((spec["exe"], dll, on_mode if enabled else off_mode))
+    return changes
+
+
+def apply_game_mod_mode(rt, env, g, mod_name):
+    """Configure `g`'s toggleable mod stack for this launch (`mod_name` or None for vanilla)."""
+    changes = game_mod_override_changes(g.name, mod_name)
+    if not changes:
+        return
+    if mod_name is not None:
+        spec = GAME_MODS[g.name][mod_name]
+        missing = quickstart_missing(g.path, spec)
+        if missing:
+            die(f"{g.name} mod '{mod_name}': missing files under {g.path}: {', '.join(missing)}")
+    wine = str(RUNTIMES / rt / "bin/wine")
+    for exe, dll, mode in changes:
+        key = f"HKCU\\Software\\Wine\\AppDefaults\\{exe}\\DllOverrides"
+        r = subprocess.run([wine, "reg", "add", key, "/v", dll, "/t", "REG_SZ", "/d", mode, "/f"],
+                           env=env, cwd=str(TEMP), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=120, check=False)
+        if r.returncode:
+            die(f"cannot set {exe} {dll}={mode}: {r.stderr.strip()[-200:]}")
+    if mod_name:
+        print(f"{g.name}: mod '{mod_name}' enabled ({', '.join(f'{d}={m}' for _, d, m in changes)})")
+    else:
+        print(f"{g.name}: vanilla mode — mods disabled ({', '.join(f'{d}={m}' for _, d, m in changes)})")
+
+
 def play(args):
     games = discover()
     g = find_game(games, args.game)
+    mod_name = getattr(args, "mod", None)
+    if mod_name is not None:
+        mod_name = norm(mod_name)
+        if mod_name in ("none", "off", "vanilla"):
+            mod_name = None
     if not g.installed:
         die(f"{g.name} is not usable: {g.note or 'not installed'}")
     if g.status == "blocked" and not args.force:
         die(f"{g.name} is known not to work: {g.note}. (--force to try anyway)")
+    if mod_name is not None and mod_name not in GAME_MODS.get(g.name, {}):
+        known = ", ".join(sorted(GAME_MODS.get(g.name, {}))) or "none"
+        die(f"unknown mod '{mod_name}' for {g.name} (known: {known})")
     provider = g.provider
     rt = args.runtime or os.environ.get("HUB_RUNTIME") or PROVIDER_RUNTIME.get(provider, PROVIDER_RUNTIME["direct"])
     if not (RUNTIMES / rt / "bin/wine").exists():
@@ -1336,7 +1409,9 @@ def play(args):
             shutil.copy2(keep if keep.exists() else HERE / golden, live)
     if g.name in GAME_DISPLAY_ADAPTERS:
         adapt_game_display(g.name)
-    if g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
+    apply_game_mod_mode(rt, env, g, mod_name)
+    needs_ble = bool(mod_name and GAME_MODS.get(g.name, {}).get(mod_name, {}).get("ble_bridge"))
+    if needs_ble and g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
         start_ble_bridge()
     offsets = {"console": size(STEAM / "logs/console_log.txt")}
     plog = LOGS / f"play-{norm(g.name)}-{stamp()}.log"
@@ -1514,13 +1589,14 @@ def cmd_quickstart(args):
     if missing:
         die(f"quickstart '{key}': missing mod files under {g.path}: {', '.join(missing)} (see tools/gtbikev-mac/README.md)")
     if args.check:
-        bridge = "running" if ble_bridge_pids() else ("built" if (BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge").exists() else "not built yet")
-        print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (BLE bridge: {bridge})")
+        if spec.get("ble_bridge"):
+            bridge = "running" if ble_bridge_pids() else ("built" if (BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge").exists() else "not built yet")
+            print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (BLE bridge: {bridge})")
+        else:
+            print(f"[ok] quickstart {key}: {g.name} vanilla ready (mods bypassed via builtin dinput8)")
         return
-    if spec.get("ble_bridge"):
-        if not start_ble_bridge():
-            die(f"quickstart '{key}': BLE bridge failed to start")
     args.game = spec["game"]
+    args.mod = spec.get("mod")
     play(args)
 
 
@@ -1742,6 +1818,7 @@ def main():
         p.add_argument("--metalfx", nargs="?", const="1.40625", metavar="FACTOR")
     p = sub.add_parser("list"); p.add_argument("--all", action="store_true"); p.set_defaults(f=cmd_list)
     p = sub.add_parser("play"); p.add_argument("game"); common(p)
+    p.add_argument("--mod", help="enable a registered mod stack (e.g. gtbikev for GTA V; omit for vanilla)")
     p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true")
     p.set_defaults(f=play)
     p = sub.add_parser("start"); p.add_argument("provider", choices=["steam", "ea", "ubisoft", "epic", "rockstar"]); common(p); p.set_defaults(f=cmd_start)

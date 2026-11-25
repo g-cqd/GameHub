@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for GameHub registered quick starts (e.g. GTA V with GTBikeV)."""
+"""Tests for GameHub registered quick starts and toggleable game mod modes (e.g. GTA V vanilla vs GTBikeV)."""
 
 import importlib.machinery
 import os
@@ -12,11 +12,20 @@ hub = importlib.machinery.SourceFileLoader("hub", os.path.join(os.path.dirname(_
 
 class QuickStartTests(unittest.TestCase):
 
+    def test_gtav_vanilla_quickstart_resolves_and_disables_mods(self):
+        for query in ("gtav", "gta5", "gtav-vanilla", "gta5-vanilla"):
+            key, spec = hub.resolve_quickstart(query)
+            self.assertEqual(key, "gtav")
+            self.assertEqual(spec["game"], "GTAV")
+            self.assertIsNone(spec["mod"])
+            self.assertFalse(spec["ble_bridge"])
+
     def test_gtav_bike_quickstart_resolves_by_name_and_aliases(self):
         for query in ("gtav-bike", "gtbikev", "gtabike", "gta5-bike", "GTAV_Bike"):
             key, spec = hub.resolve_quickstart(query)
             self.assertEqual(key, "gtav-bike")
             self.assertEqual(spec["game"], "GTAV")
+            self.assertEqual(spec["mod"], "gtbikev")
             self.assertTrue(spec["ble_bridge"])
 
     def test_unknown_quickstart_returns_none(self):
@@ -33,6 +42,17 @@ class QuickStartTests(unittest.TestCase):
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_bytes(b"ok")
             self.assertEqual(hub.quickstart_missing(root, spec), [])
+
+    def test_gtav_mod_override_changes_toggle_dinput8_cleanly(self):
+        self.assertEqual(
+            hub.game_mod_override_changes("GTAV", None),
+            [("GTA5.exe", "dinput8", "builtin")],
+        )
+        self.assertEqual(
+            hub.game_mod_override_changes("GTAV", "gtbikev"),
+            [("GTA5.exe", "dinput8", "native,builtin")],
+        )
+        self.assertEqual(hub.game_mod_override_changes("Red Dead Redemption 2", None), [])
 
 
 if __name__ == "__main__":
