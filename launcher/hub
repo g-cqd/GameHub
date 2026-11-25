@@ -1526,7 +1526,27 @@ def ble_bridge_app():
     if r.returncode:
         print(f"hub: cannot build the BLE bridge: {r.stderr.strip()[:300]}", file=sys.stderr)
         return None
-    subprocess.run(["codesign", "-s", "-", "--force", str(BLE_BRIDGE_APP)], capture_output=True, check=False)
+    sign_id = os.environ.get("HUB_CODESIGN_IDENTITY", "-")
+    if sign_id == "-":
+        local_cfg = BLE_BRIDGE_SRC / "launcher-app/Signing.local.xcconfig"
+        if local_cfg.exists():
+            txt = local_cfg.read_text(errors="ignore")
+            m_id = re.search(r"^\s*CODE_SIGN_IDENTITY\s*=\s*(.+?)\s*$", txt, re.M)
+            m_team = re.search(r"^\s*DEVELOPMENT_TEAM\s*=\s*(\S+)", txt, re.M)
+            if m_id and m_id.group(1) != "-":
+                sign_id = m_id.group(1)
+                if m_team:
+                    ident_out = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"],
+                                               capture_output=True, text=True, check=False).stdout
+                    m_full = re.search(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"' + re.escape(sign_id) + r'[^"]*\(' + re.escape(m_team.group(1)) + r'\)"', ident_out, re.M)
+                    if m_full:
+                        sign_id = m_full.group(1)
+    sign_cmd = ["codesign", "-s", sign_id, "--force", "--deep"]
+    if sign_id != "-":
+        sign_cmd += ["--options", "runtime", "--timestamp=none"]
+    sign_cmd.append(str(BLE_BRIDGE_APP))
+    if subprocess.run(sign_cmd, capture_output=True, check=False).returncode != 0 and sign_id != "-":
+        subprocess.run(["codesign", "-s", "-", "--force", str(BLE_BRIDGE_APP)], capture_output=True, check=False)
     return BLE_BRIDGE_APP
 
 

@@ -38,6 +38,8 @@ targets:
         LSApplicationCategoryType: public.app-category.games
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
+        NSBluetoothAlwaysUsageDescription: GTBikeV Launcher connects smart trainers and cycling sensors for GTBikeV.
+        NSScreenCaptureUsageDescription: GTBikeV Launcher captures GTA V ride screenshots on macOS and streams your display through Loom.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

@@ -15,12 +15,19 @@
 //   READ <req> <addr> <svc> <chr>       OK <hex>
 //   WRITE <req> <addr> <svc> <chr> 0|1 <hex>    1 = with response; "-" for no data
 //   NOTIFY <req> <addr> <svc> <chr> 0|1
+//   SCREENSHOT <req> <output-path-hex>          captures the main display as JPEG via ScreenCaptureKit
+//   SCREENCAP_STATUS <req>                      returns OK 1|0 (whether macOS Screen Recording is granted)
+//   SCREENCAP_REQUEST <req>                     triggers macOS Screen Recording prompt if not yet granted
 // Bridge -> client events:
 //   ADV <addr> <rssi> <name hex or -> <svc,svc or -> <companyId=hex,... or ->
 //   CONN <addr> 1|0
 //   VAL <addr> <svc> <chr> <hex>
 import CoreBluetooth
+import CoreGraphics
 import Foundation
+import ImageIO
+import ScreenCaptureKit
+import UniformTypeIdentifiers
 
 let port: UInt16 = UInt16(ProcessInfo.processInfo.environment["BLE_BRIDGE_PORT"] ?? "") ?? 47110
 let verbose = ProcessInfo.processInfo.environment["BLE_BRIDGE_VERBOSE"] == "1"
@@ -90,7 +97,7 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
         sa.sin_family = sa_family_t(AF_INET)
         sa.sin_port = port.bigEndian
         sa.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let ok = withUnsafePointer(to: &sa) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        let ok = withUnsafePointer(to: &sa) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
         guard ok == 0, listen(fd, 4) == 0 else { log("cannot listen on 127.0.0.1:\(port): \(String(cString: strerror(errno)))"); exit(1) }
         log("listening on 127.0.0.1:\(port)")
         Thread.detachNewThread { [self] in
@@ -237,11 +244,90 @@ final class Bridge: NSObject, CBCentralManagerDelegate, CBPeripheralDelegate {
             if c.isNotifying == on { reply(t[1], "OK"); return }
             pendingNotify[key(a, c), default: []].append(t[1])
             p.setNotifyValue(on, for: c)
+        case "SCREENCAP_STATUS":
+            guard t.count >= 2 else { return }
+            let granted = CGPreflightScreenCaptureAccess()
+            reply(t[1], granted ? "OK 1" : "OK 0")
+        case "SCREENCAP_REQUEST":
+            guard t.count >= 2 else { return }
+            let granted = CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess()
+            reply(t[1], granted ? "OK 1" : "OK 0")
+        case "SCREENSHOT":
+            guard t.count >= 3 else { return }
+            guard let pathData = Data(hex: t[2]),
+                  let rawPath = String(data: pathData, encoding: .utf8),
+                  !rawPath.isEmpty
+            else {
+                reply(t[1], "ERR bad-path")
+                return
+            }
+            let reqId = t[1]
+            let outputPath = Self.resolveWineOrPosixPath(rawPath)
+            Task.detached { [weak self] in
+                do {
+                    try await Self.captureMainDisplayJPEG(to: outputPath)
+                    self?.queue.async { self?.reply(reqId, "OK") }
+                } catch {
+                    let msg = error.localizedDescription.replacingOccurrences(of: " ", with: "_")
+                    log("screenshot failed (\(outputPath)): \(error.localizedDescription)")
+                    self?.queue.async { self?.reply(reqId, "ERR \(msg)") }
+                }
+            }
         case "PING":
             send("PONG")
         default:
             log("unknown command: \(line)")
         }
+    }
+
+    private static func resolveWineOrPosixPath(_ path: String) -> String {
+        if path.hasPrefix("/") { return path }
+        let normalized = path.replacingOccurrences(of: "\\", with: "/")
+        if normalized.count >= 2, normalized[normalized.index(normalized.startIndex, offsetBy: 1)] == ":" {
+            let drive = String(normalized.prefix(1)).lowercased()
+            let rest = String(normalized.dropFirst(2)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if drive == "z" {
+                return "/" + rest
+            }
+            let prefix = ProcessInfo.processInfo.environment["HUB_PREFIX"] ?? "/Volumes/ExT2/GameHub/Prefix"
+            return "\(prefix)/dosdevices/\(drive):/\(rest)"
+        }
+        return normalized
+    }
+
+    private static func captureMainDisplayJPEG(to outputPath: String) async throws {
+        guard CGPreflightScreenCaptureAccess() else {
+            throw NSError(
+                domain: "ble-bridge",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "screen-capture-permission-required"]
+            )
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let mainID = CGMainDisplayID()
+        guard let display = content.displays.first(where: { $0.displayID == mainID }) ?? content.displays.first else {
+            throw NSError(domain: "ble-bridge", code: 2, userInfo: [NSLocalizedDescriptionKey: "no-active-display"])
+        }
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let config = SCStreamConfiguration()
+        config.width = display.width
+        config.height = display.height
+        config.showsCursor = false
+        config.capturesAudio = false
+
+        let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+
+        let url = URL(fileURLWithPath: outputPath)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw NSError(domain: "ble-bridge", code: 3, userInfo: [NSLocalizedDescriptionKey: "jpeg-dest-failed"])
+        }
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw NSError(domain: "ble-bridge", code: 4, userInfo: [NSLocalizedDescriptionKey: "jpeg-write-failed"])
+        }
+        log("saved screenshot \(display.width)x\(display.height) -> \(outputPath)")
     }
 
     func service(_ p: CBPeripheral, _ uuid: String) -> CBService? {

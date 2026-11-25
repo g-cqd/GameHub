@@ -22,7 +22,7 @@ internal sealed class BridgeAdvertisement
 	public Dictionary<ushort, byte[]> MfgData = new Dictionary<ushort, byte[]>();
 }
 
-internal static class BridgeClient
+public static class BridgeClient
 {
 	private static readonly object _lock = new object();
 	private static TcpClient _tcp;
@@ -39,7 +39,7 @@ internal static class BridgeClient
 	public static readonly ConcurrentDictionary<ulong, string> Names = new ConcurrentDictionary<ulong, string>();
 
 	/// <summary>Advertisements (raised on the event thread).</summary>
-	public static event Action<BridgeAdvertisement> Advertisement;
+	internal static event Action<BridgeAdvertisement> Advertisement;
 
 	/// <summary>Connection changes: address, connected (raised on the event thread).</summary>
 	public static event Action<ulong, bool> ConnectionChanged;
@@ -375,5 +375,35 @@ internal static class BridgeClient
 			stringBuilder.Append(b.ToString("x2"));
 		}
 		return (stringBuilder.Length == 0) ? "" : stringBuilder.ToString();
+	}
+
+	/// <summary>
+	/// Captures the macOS main display as a JPEG via the native BLE Bridge (ScreenCaptureKit),
+	/// avoiding Wine GDI+ Graphics.CopyFromScreen failures on Metal fullscreen displays.
+	/// </summary>
+	public static bool CaptureMacScreenshot(string outputPath, out string error)
+	{
+		error = "";
+		try
+		{
+			if (string.IsNullOrEmpty(outputPath))
+			{
+				error = "empty-path";
+				return false;
+			}
+			string hexPath = ToHex(Encoding.UTF8.GetBytes(outputPath));
+			string reply = Request("SCREENSHOT", hexPath, 8000).GetAwaiter().GetResult();
+			if (reply != null && reply.StartsWith("OK", StringComparison.Ordinal))
+			{
+				return true;
+			}
+			error = reply ?? "no-reply";
+			return false;
+		}
+		catch (Exception ex)
+		{
+			error = ex.Message;
+			return false;
+		}
 	}
 }

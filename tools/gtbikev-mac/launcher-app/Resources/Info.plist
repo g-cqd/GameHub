@@ -29,9 +29,13 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>GTBikeV Launcher connects smart trainers and cycling sensors for GTBikeV.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>GTBikeV Launcher captures GTA V ride screenshots on macOS and streams your display through Loom.</string>
 </dict>
 </plist>

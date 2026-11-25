@@ -16,5 +16,7 @@
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>GameHub's BLE bridge connects your smart trainer and sensors to games running under Wine (GTBikeV).</string>
+	<key>NSScreenCaptureUsageDescription</key>
+	<string>GameHub's GTBikeV bridge captures ride screenshots on macOS because Wine GDI CopyFromScreen cannot read Metal fullscreen frames.</string>
 </dict>
 </plist>

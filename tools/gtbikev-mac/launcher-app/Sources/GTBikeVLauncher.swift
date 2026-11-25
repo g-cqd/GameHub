@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 import Observation
 import SwiftUI
@@ -98,6 +99,7 @@ private enum CommandRunner {
 @Observable
 final class BikeLauncherModel {
     static let streamScript = "/Users/gc/Developer/GameHub/tools/gtbikev-mac/gtav-bike-stream.sh"
+    static let hubCLI = "/Users/gc/Developer/GameHub/launcher/hub"
     static let loomCtl = "/Users/gc/Developer/g-cqd/Loom/Scripts/loomctl.sh"
     static let settingsXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml"
     static let backupXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml.pre-stream.bak"
@@ -105,6 +107,7 @@ final class BikeLauncherModel {
     // Live status
     var gtaRunning = false
     var bleBridgeRunning = false
+    var bridgeScreenCaptureGranted = false
     var loomLifecycle = "offline"
     var loomSummary = "Checking…"
     var settingsMode: SettingsMode = .missing
@@ -185,6 +188,13 @@ final class BikeLauncherModel {
                 || $0.localizedCaseInsensitiveContains("BLE Bridge")
         }
 
+        // 2b. Probe BLE Bridge Screen Recording permission if running
+        if bleBridgeRunning {
+            bridgeScreenCaptureGranted = await Self.queryBridgeScreenCapture(requestAccess: false)
+        } else {
+            bridgeScreenCaptureGranted = false
+        }
+
         // 3. Query Loom live control server (non-blocking, short timeout)
         if let url = URL(string: "http://127.0.0.1:48080/api/state") {
             var req = URLRequest(url: url)
@@ -203,9 +213,43 @@ final class BikeLauncherModel {
         }
     }
 
+    func requestScreenCaptureAccess() async {
+        await runExclusive {
+            lastError = nil
+            statusMessage = "Requesting Screen Recording access for screenshots…"
+            _ = CGRequestScreenCaptureAccess()
+            _ = await CommandRunner.run(Self.hubCLI, arguments: ["ble-bridge", "start"])
+            let granted = await Self.queryBridgeScreenCapture(requestAccess: true)
+            bridgeScreenCaptureGranted = granted
+            if granted {
+                statusMessage = "Screen Recording granted for BLE Bridge screenshots"
+            } else {
+                statusMessage = "Enable 'ble-bridge' in System Settings → Privacy & Security → Screen Recording"
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            await refresh()
+        }
+    }
+
     func startBikeSession() async {
         await runExclusive {
             lastError = nil
+            statusMessage = "Ensuring BLE Bridge & Screen Recording access…"
+
+            // Pre-flight BLE Bridge and trigger macOS Screen Recording prompt BEFORE GTA V starts
+            // so GTBikeV ride screenshots succeed without popping a permission dialog mid-game.
+            _ = await CommandRunner.run(Self.hubCLI, arguments: ["ble-bridge", "start"])
+            let screenCapOK = await Self.queryBridgeScreenCapture(requestAccess: true)
+            bridgeScreenCaptureGranted = screenCapOK
+            if !screenCapOK {
+                recentLog =
+                    "Note: Screen Recording permission is not yet granted to BLE Bridge.app.\n"
+                    + "Approve 'ble-bridge' in System Settings → Privacy & Security → Screen Recording "
+                    + "for GTBikeV ride screenshots (gameplay & FIT saving will still work).\n"
+            }
+
             statusMessage = "Starting GTA V + GTBikeV…"
 
             var args = [Self.streamScript, "--host", remoteHost, "--windowed", "0"]
@@ -293,7 +337,7 @@ final class BikeLauncherModel {
             statusMessage = "Applying frame-gen & relaunching viewer on \(remoteHost)…"
 
             let patch = """
-            {"hostFrameInterpolation":"\(hostInterp.rawValue)","viewerFrameGeneration":"\(viewerFG.rawValue)"}
+            {"preferWiredEthernet":true,"hostFrameInterpolation":"\(hostInterp.rawValue)","viewerFrameGeneration":"\(viewerFG.rawValue)"}
             """
             _ = await CommandRunner.run(Self.loomCtl, arguments: ["settings", patch])
             _ = await CommandRunner.run(Self.loomCtl, arguments: ["restart"])
@@ -359,6 +403,22 @@ final class BikeLauncherModel {
         let bodyStart = afterColon.index(after: afterColon.startIndex)
         guard let bodyEnd = afterColon[bodyStart...].firstIndex(of: "\"") else { return nil }
         return String(afterColon[bodyStart..<bodyEnd])
+    }
+
+    private static func queryBridgeScreenCapture(requestAccess: Bool) async -> Bool {
+        let cmd = requestAccess ? "SCREENCAP_REQUEST" : "SCREENCAP_STATUS"
+        let script = """
+            import socket
+            s = socket.create_connection(("127.0.0.1", 47110), timeout=2.0)
+            f = s.makefile("rwb", buffering=0)
+            _ = f.readline()
+            f.write(b"\(cmd) 1\\n")
+            line = f.readline().decode("utf-8", "ignore").strip()
+            s.close()
+            print(line)
+            """
+        let res = await CommandRunner.run("/usr/bin/python3", arguments: ["-c", script])
+        return res.status == 0 && res.output.contains("OK 1")
     }
 
     private static func extractJSONNumber(_ text: String, key: String) -> Double? {
@@ -441,8 +501,12 @@ struct BikeLauncherWindow: View {
                 )
                 StatusPill(
                     title: "BLE Bridge",
-                    value: model.bleBridgeRunning ? "Active" : "Idle",
-                    color: model.bleBridgeRunning ? .blue : .secondary
+                    value: !model.bleBridgeRunning
+                        ? "Idle"
+                        : (model.bridgeScreenCaptureGranted ? "Active · Shots OK" : "Active · Grant Shots"),
+                    color: !model.bleBridgeRunning
+                        ? .secondary
+                        : (model.bridgeScreenCaptureGranted ? .green : .orange)
                 )
                 StatusPill(
                     title: "settings.xml",
@@ -495,6 +559,14 @@ struct BikeLauncherWindow: View {
                 .help(model.hasBackup ? "Restore settings.xml.pre-stream.bak" : "No pre-stream backup present")
 
                 Spacer()
+
+                if !model.bridgeScreenCaptureGranted {
+                    Button("Grant Screenshots") {
+                        Task { await model.requestScreenCaptureAccess() }
+                    }
+                    .disabled(model.isBusy)
+                    .help("Request macOS Screen Recording permission for BLE Bridge so GTBikeV ride screenshots work")
+                }
 
                 Button("Apply FG & Viewer") {
                     Task { await model.launchRemoteViewerOnly() }

@@ -196,6 +196,22 @@ def main():
         shutil.copy2(built, live)
         print(f"installed {live}")
 
+        # Patch GTBikeV.dll (native macOS ScreenCaptureKit screenshots, try/catch safety,
+        # always-flush logging, non-deadlocking DeinitializeMod).
+        patcher_proj = HERE / "patch-gtbikev" / "PatchGTBikeV.csproj"
+        gtbikev_live = scripts / "GTBikeV.dll"
+        gtbikev_orig = scripts / "GTBikeV.dll.orig"
+        if patcher_proj.exists() and gtbikev_live.exists():
+            if not gtbikev_orig.exists():
+                shutil.copy2(gtbikev_live, gtbikev_orig)
+                print(f"kept the original as {gtbikev_orig}")
+            patcher_out = WORK / "patch-gtbikev-bin"
+            run([DOTNET / "dotnet", "build", "-c", "Release", "-o", patcher_out, patcher_proj])
+            patched_dll = WORK / "GTBikeV.patched.dll"
+            run([DOTNET / "dotnet", patcher_out / "PatchGTBikeV.dll", gtbikev_orig, patched_dll, scripts])
+            shutil.copy2(patched_dll, gtbikev_live)
+            print(f"installed patched {gtbikev_live}")
+
 
 if __name__ == "__main__":
     main()

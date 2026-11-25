@@ -178,18 +178,29 @@ PY
 echo "=== 1. Check GTBikeV mod stack ==="
 "$HUB" quickstart gtav-bike --check
 
+if [ "$CHECK_ONLY" -eq 0 ]; then
+    # Start BLE Bridge and pre-flight Screen Recording access BEFORE GTA V launches so
+    # GTBikeV screenshots work via ScreenCaptureKit without mid-game permission prompts.
+    "$HUB" ble-bridge start >/dev/null 2>&1 || true
+    python3 - <<'PY' >/dev/null 2>&1 || true
+import socket
+s = socket.create_connection(("127.0.0.1", 47110), timeout=2.0)
+f = s.makefile("rwb", buffering=0)
+_ = f.readline()
+f.write(b"SCREENCAP_REQUEST 1\n")
+_ = f.readline()
+s.close()
+PY
+fi
+
 resolve_prefer_wired() {
     case "$WIRED_POLICY" in
-        on|true|1) echo "true"; return ;;
         off|false|0) echo "false"; return ;;
+        # In both `auto` and `on`, enable LoomViewer's `--prefer-wired` mode: it actively uses
+        # wired Ethernet whenever available on the receiver/host, fails over seamlessly to Wi-Fi
+        # if Ethernet is unplugged, and promotes back to Ethernet as soon as a cable returns.
+        *) echo "true"; return ;;
     esac
-    # Auto-detect whether remote en0 Ethernet is active; fall back to Wi-Fi cleanly if inactive.
-    if ssh -o BatchMode=yes -o ConnectTimeout=3 "$REMOTE_HOST" \
-        "ifconfig en0 2>/dev/null | grep -q 'status: active'" >/dev/null 2>&1; then
-        echo "true"
-    else
-        echo "false"
-    fi
 }
 
 if [ "$USE_LOOM" -eq 1 ]; then
