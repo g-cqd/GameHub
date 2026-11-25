@@ -1,0 +1,630 @@
+import AppKit
+import Foundation
+import Observation
+import SwiftUI
+import Synchronization
+
+// MARK: - Domain Types
+
+enum SettingsMode: Equatable {
+    case streaming(width: Int, height: Int, hz: Int)
+    case normal(width: Int, height: Int, hz: Int)
+    case missing
+
+    var badgeText: String {
+        switch self {
+            case let .streaming(w, h, hz):
+                return "Stream (\(w)×\(h) @ \(hz) Hz)"
+            case let .normal(w, h, hz):
+                return "Normal (\(w)×\(h) @ \(hz) Hz)"
+            case .missing:
+                return "settings.xml missing"
+        }
+    }
+
+    var isStreaming: Bool {
+        if case .streaming = self { return true }
+        return false
+    }
+}
+
+enum HostInterpOption: String, CaseIterable, Identifiable {
+    case off
+    case adaptive2x
+    case always2x
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+            case .off: return "Off"
+            case .adaptive2x: return "Adaptive 2×"
+            case .always2x: return "Always 2×"
+        }
+    }
+}
+
+enum ViewerFGOption: String, CaseIterable, Identifiable {
+    case off
+    case opticalFlowMetal
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+            case .off: return "Off"
+            case .opticalFlowMetal: return "Metal Optical Flow"
+        }
+    }
+}
+
+private struct ProcessResult: Sendable {
+    let status: Int32
+    let output: String
+}
+
+private enum CommandRunner {
+    static func run(_ executable: String, arguments: [String]) async -> ProcessResult {
+        await withCheckedContinuation { cont in
+            let queue = DispatchQueue(label: "studio.aemi.gtavbike.exec", qos: .userInitiated)
+            queue.async {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: executable)
+                proc.arguments = arguments
+                var env = ProcessInfo.processInfo.environment
+                let extra = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin"
+                env["PATH"] = extra + ":" + (env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+                proc.environment = env
+
+                let pipe = Pipe()
+                proc.standardOutput = pipe
+                proc.standardError = pipe
+                do {
+                    try proc.run()
+                } catch {
+                    cont.resume(returning: ProcessResult(status: -1, output: "Failed to launch \(executable): \(error.localizedDescription)"))
+                    return
+                }
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                proc.waitUntilExit()
+                let text = String(decoding: data, as: UTF8.self)
+                cont.resume(returning: ProcessResult(status: proc.terminationStatus, output: text))
+            }
+        }
+    }
+}
+
+// MARK: - ViewModel
+
+@MainActor
+@Observable
+final class BikeLauncherModel {
+    static let streamScript = "/Users/gc/Developer/GameHub/tools/gtbikev-mac/gtav-bike-stream.sh"
+    static let loomCtl = "/Users/gc/Developer/g-cqd/Loom/Scripts/loomctl.sh"
+    static let settingsXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml"
+    static let backupXML = "/Volumes/ExT2/GameHub/Prefix/drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml.pre-stream.bak"
+
+    // Live status
+    var gtaRunning = false
+    var bleBridgeRunning = false
+    var loomLifecycle = "offline"
+    var loomSummary = "Checking…"
+    var settingsMode: SettingsMode = .missing
+    var hasBackup = false
+
+    // User-configurable launch options (persisted)
+    var remoteHost: String = UserDefaults.standard.string(forKey: "bike.remoteHost") ?? "mm18.local" {
+        didSet { UserDefaults.standard.set(remoteHost, forKey: "bike.remoteHost") }
+    }
+    var streamWithLoom: Bool = UserDefaults.standard.object(forKey: "bike.streamWithLoom") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(streamWithLoom, forKey: "bike.streamWithLoom") }
+    }
+    var hostInterp: HostInterpOption = HostInterpOption(
+        rawValue: UserDefaults.standard.string(forKey: "bike.hostInterp") ?? "off"
+    ) ?? .off {
+        didSet { UserDefaults.standard.set(hostInterp.rawValue, forKey: "bike.hostInterp") }
+    }
+    var viewerFG: ViewerFGOption = ViewerFGOption(
+        rawValue: UserDefaults.standard.string(forKey: "bike.viewerFG") ?? "off"
+    ) ?? .off {
+        didSet { UserDefaults.standard.set(viewerFG.rawValue, forKey: "bike.viewerFG") }
+    }
+
+    // Activity & log
+    private let busyToken = Atomic<UInt64>(0)
+    var isBusy = false
+    var statusMessage = "Ready"
+    var lastError: String?
+    var recentLog = ""
+
+    private var refreshTask: Task<Void, Never>?
+
+    init() {
+        startPolling()
+    }
+
+    private func runExclusive(_ body: () async -> Void) async {
+        let token = busyToken.wrappingAdd(1, ordering: .acquiringAndReleasing).newValue
+        let claimed = busyToken.compareExchange(
+            expected: token,
+            desired: token,
+            ordering: .acquiring
+        ).exchanged
+        guard claimed, !isBusy else { return }
+        isBusy = true
+        await body()
+        if busyToken.load(ordering: .acquiring) == token {
+            isBusy = false
+        }
+    }
+
+    func startPolling() {
+        refreshTask?.cancel()
+        refreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refresh()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+    }
+
+    func refresh() async {
+        // 1. Check settings.xml & backup
+        let fm = FileManager.default
+        hasBackup = fm.fileExists(atPath: Self.backupXML)
+        settingsMode = Self.inspectSettingsXML(path: Self.settingsXML)
+
+        // 2. Check GTA5.exe & BLE Bridge processes
+        let ps = await CommandRunner.run("/bin/ps", arguments: ["-axo", "command="])
+        let lines = ps.output.split(separator: "\n")
+        gtaRunning = lines.contains { $0.localizedCaseInsensitiveContains("GTA5.exe") }
+        bleBridgeRunning = lines.contains {
+            $0.localizedCaseInsensitiveContains("ble-bridge")
+                || $0.localizedCaseInsensitiveContains("BLE Bridge")
+        }
+
+        // 3. Query Loom live control server (non-blocking, short timeout)
+        if let url = URL(string: "http://127.0.0.1:48080/api/state") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 1.0
+            if let (data, resp) = try? await URLSession.shared.data(for: req),
+                (resp as? HTTPURLResponse)?.statusCode == 200,
+                let text = String(data: data, encoding: .utf8)
+            {
+                let parsed = Self.parseLoomSummary(text)
+                loomLifecycle = parsed.lifecycle
+                loomSummary = parsed.summary
+            } else {
+                loomLifecycle = "offline"
+                loomSummary = "Loom not running"
+            }
+        }
+    }
+
+    func startBikeSession() async {
+        await runExclusive {
+            lastError = nil
+            statusMessage = "Starting GTA V + GTBikeV…"
+
+            var args = [Self.streamScript, "--host", remoteHost]
+            if !streamWithLoom {
+                args.append("--no-loom")
+            } else {
+                args.append(contentsOf: ["--host-interp", hostInterp.rawValue])
+                args.append(contentsOf: ["--viewer-fg", viewerFG.rawValue])
+            }
+
+            let res = await CommandRunner.run("/usr/bin/env", arguments: ["bash"] + args)
+            recentLog = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if res.status == 0 {
+                statusMessage = "GTA V + GTBikeV launched (\(streamWithLoom ? "streaming to \(remoteHost)" : "local"))"
+            } else {
+                lastError = "Exit \(res.status) — check log below"
+                statusMessage = "Launch reported an error"
+            }
+            await refresh()
+        }
+    }
+
+    func restoreSettings(stopGameFirst: Bool = false) async {
+        await runExclusive {
+            lastError = nil
+
+            if stopGameFirst && gtaRunning {
+                statusMessage = "Stopping GTA V…"
+                _ = await CommandRunner.run("/usr/bin/pkill", arguments: ["-f", "GTA5.exe"])
+                try? await Task.sleep(for: .seconds(2))
+            }
+
+            statusMessage = "Restoring normal GTA V settings…"
+            let res = await CommandRunner.run("/usr/bin/env", arguments: ["bash", Self.streamScript, "--restore"])
+            recentLog = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if res.status == 0 {
+                statusMessage = "Restored normal 4K settings.xml"
+            } else {
+                lastError = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+                statusMessage = "Restore failed"
+            }
+            await refresh()
+        }
+    }
+
+    func stopSessionAndRestore() async {
+        await runExclusive {
+            lastError = nil
+            statusMessage = "Stopping GTA V, remote viewer & restoring settings…"
+            var logs: [String] = []
+
+            if gtaRunning {
+                _ = await CommandRunner.run("/usr/bin/pkill", arguments: ["-f", "GTA5.exe"])
+                logs.append("Sent SIGTERM to GTA5.exe")
+                try? await Task.sleep(for: .seconds(2))
+            }
+
+            if loomLifecycle != "offline" {
+                let stopViewer = await CommandRunner.run(Self.loomCtl, arguments: ["viewer", "stop", remoteHost])
+                if stopViewer.status == 0 { logs.append("Closed LoomViewer on \(remoteHost)") }
+                let stopLoom = await CommandRunner.run(Self.loomCtl, arguments: ["stop"])
+                if stopLoom.status == 0 { logs.append("Stopped Loom host stream") }
+            }
+
+            if FileManager.default.fileExists(atPath: Self.backupXML) {
+                let res = await CommandRunner.run("/usr/bin/env", arguments: ["bash", Self.streamScript, "--restore"])
+                logs.append(res.output.trimmingCharacters(in: .whitespacesAndNewlines))
+                if res.status != 0 {
+                    lastError = "Restore exited \(res.status)"
+                }
+            } else {
+                logs.append("No pre-stream backup present (settings already normal)")
+            }
+
+            recentLog = logs.filter { !$0.isEmpty }.joined(separator: "\n")
+            statusMessage = lastError == nil ? "Session stopped & normal settings restored" : "Stopped with warning"
+            await refresh()
+        }
+    }
+
+    func launchRemoteViewerOnly() async {
+        await runExclusive {
+            lastError = nil
+            statusMessage = "Applying frame-gen & relaunching viewer on \(remoteHost)…"
+
+            let patch = """
+            {"hostFrameInterpolation":"\(hostInterp.rawValue)","viewerFrameGeneration":"\(viewerFG.rawValue)"}
+            """
+            _ = await CommandRunner.run(Self.loomCtl, arguments: ["settings", patch])
+            _ = await CommandRunner.run(Self.loomCtl, arguments: ["restart"])
+            let res = await CommandRunner.run(Self.loomCtl, arguments: ["viewer", "launch", remoteHost])
+            recentLog = res.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            if res.status == 0 {
+                statusMessage = "Viewer updated on \(remoteHost)"
+            } else {
+                lastError = "Viewer launch failed (exit \(res.status))"
+                statusMessage = "Viewer update failed"
+            }
+            await refresh()
+        }
+    }
+
+    func openLoomApp() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/Applications/Loom.app"))
+    }
+
+    // MARK: - Lightweight Parsers (zero Foundation JSON dependency)
+
+    private static func inspectSettingsXML(path: String) -> SettingsMode {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return .missing
+        }
+        let w = extractXMLInt(text, tag: "ScreenWidth") ?? 0
+        let h = extractXMLInt(text, tag: "ScreenHeight") ?? 0
+        let hz = extractXMLInt(text, tag: "RefreshRate") ?? 60
+        if w == 0 || h == 0 { return .missing }
+        if w <= 1600 && h <= 900 {
+            return .streaming(width: w, height: h, hz: hz)
+        }
+        return .normal(width: w, height: h, hz: hz)
+    }
+
+    private static func extractXMLInt(_ xml: String, tag: String) -> Int? {
+        let needle = "<\(tag) value=\""
+        guard let start = xml.range(of: needle)?.upperBound else { return nil }
+        guard let end = xml[start...].firstIndex(of: "\"") else { return nil }
+        return Int(xml[start..<end])
+    }
+
+    private static func parseLoomSummary(_ jsonText: String) -> (lifecycle: String, summary: String) {
+        let lifecycle = extractJSONString(jsonText, key: "lifecycle") ?? "idle"
+        let w = extractJSONNumber(jsonText, key: "activeWidth").map(Int.init)
+            ?? extractJSONNumber(jsonText, key: "resolvedWidth").map(Int.init) ?? 0
+        let h = extractJSONNumber(jsonText, key: "activeHeight").map(Int.init)
+            ?? extractJSONNumber(jsonText, key: "resolvedHeight").map(Int.init) ?? 0
+        let fps = extractJSONNumber(jsonText, key: "currentFps") ?? 0
+        let viewers = extractJSONNumber(jsonText, key: "connectedViewers").map(Int.init) ?? 0
+        if lifecycle == "live" {
+            return (lifecycle, String(format: "Live %d×%d · %.0f fps · %d viewer", w, h, fps, viewers))
+        }
+        return (lifecycle, "Loom \(lifecycle) (\(w)×\(h))")
+    }
+
+    private static func extractJSONString(_ text: String, key: String) -> String? {
+        let pattern = "\"\(key)\""
+        guard let keyRange = text.range(of: pattern) else { return nil }
+        guard let colon = text[keyRange.upperBound...].firstIndex(of: ":") else { return nil }
+        let afterColon = text[text.index(after: colon)...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        guard afterColon.first == "\"" else { return nil }
+        let bodyStart = afterColon.index(after: afterColon.startIndex)
+        guard let bodyEnd = afterColon[bodyStart...].firstIndex(of: "\"") else { return nil }
+        return String(afterColon[bodyStart..<bodyEnd])
+    }
+
+    private static func extractJSONNumber(_ text: String, key: String) -> Double? {
+        let pattern = "\"\(key)\""
+        guard let keyRange = text.range(of: pattern) else { return nil }
+        guard let colon = text[keyRange.upperBound...].firstIndex(of: ":") else { return nil }
+        let afterColon = text[text.index(after: colon)...].drop(while: { $0 == " " || $0 == "\n" || $0 == "\t" })
+        let numSlice = afterColon.prefix(while: { $0.isNumber || $0 == "." || $0 == "-" })
+        return Double(numSlice)
+    }
+}
+
+// MARK: - SwiftUI Views
+
+struct StatusPill: View {
+    let title: String
+    let value: String
+    let color: Color
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(color)
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(value)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct BikeLauncherWindow: View {
+    @Bindable var model: BikeLauncherModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Header
+            HStack(spacing: 10) {
+                Image(systemName: "bicycle.circle.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(.tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("GTBikeV Launcher")
+                        .font(.headline)
+                    Text(model.statusMessage)
+                        .font(.caption)
+                        .foregroundStyle(model.lastError == nil ? Color.secondary : Color.red)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if model.isBusy {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Button {
+                        Task { await model.refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Refresh status")
+                }
+            }
+
+            // Live status grid
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                StatusPill(
+                    title: "GTA V",
+                    value: model.gtaRunning ? "Running" : "Stopped",
+                    color: model.gtaRunning ? .green : .secondary
+                )
+                StatusPill(
+                    title: "BLE Bridge",
+                    value: model.bleBridgeRunning ? "Active" : "Idle",
+                    color: model.bleBridgeRunning ? .blue : .secondary
+                )
+                StatusPill(
+                    title: "settings.xml",
+                    value: model.settingsMode.badgeText,
+                    color: model.settingsMode.isStreaming ? .orange : .green
+                )
+                StatusPill(
+                    title: "Loom Stream",
+                    value: model.loomSummary,
+                    color: model.loomLifecycle == "live" ? .green : .secondary
+                )
+            }
+
+            Divider()
+
+            // Primary actions
+            HStack(spacing: 10) {
+                Button {
+                    Task { await model.startBikeSession() }
+                } label: {
+                    Label(
+                        model.gtaRunning ? "Restart Bike Session" : "Start GTBikeV (1600×900)",
+                        systemImage: "play.fill"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(model.isBusy)
+
+                Button {
+                    Task { await model.stopSessionAndRestore() }
+                } label: {
+                    Label("Stop & Restore 4K", systemImage: "stop.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(model.isBusy)
+            }
+
+            // Quick restore & Loom shortcuts
+            HStack(spacing: 8) {
+                Button {
+                    Task { await model.restoreSettings(stopGameFirst: false) }
+                } label: {
+                    Label("Restore settings.xml Only", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(model.isBusy || !model.hasBackup)
+                .help(model.hasBackup ? "Restore settings.xml.pre-stream.bak" : "No pre-stream backup present")
+
+                Spacer()
+
+                Button("Apply FG & Viewer") {
+                    Task { await model.launchRemoteViewerOnly() }
+                }
+                .disabled(model.isBusy || !model.streamWithLoom)
+
+                Button("Open Loom") {
+                    model.openLoomApp()
+                }
+            }
+            .controlSize(.small)
+
+            Divider()
+
+            // Tunable streaming controls
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Stream to remote Mac via Loom (1600×900 VSync)", isOn: $model.streamWithLoom)
+
+                if model.streamWithLoom {
+                    HStack {
+                        Text("Receiver")
+                            .frame(width: 90, alignment: .leading)
+                        TextField("mm18.local", text: $model.remoteHost)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    HStack {
+                        Text("Host ML FG")
+                            .frame(width: 90, alignment: .leading)
+                        Picker("", selection: $model.hostInterp) {
+                            ForEach(HostInterpOption.allCases) { opt in
+                                Text(opt.label).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                    HStack {
+                        Text("Viewer FG")
+                            .frame(width: 90, alignment: .leading)
+                        Picker("", selection: $model.viewerFG) {
+                            ForEach(ViewerFGOption.allCases) { opt in
+                                Text(opt.label).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                    }
+                }
+            }
+            .font(.callout)
+
+            if !model.recentLog.isEmpty {
+                DisclosureGroup("Last Output") {
+                    ScrollView {
+                        Text(model.recentLog)
+                            .font(.system(.caption2, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(height: 90)
+                }
+                .font(.caption)
+            }
+        }
+        .padding(16)
+        .frame(width: 440)
+    }
+}
+
+struct BikeMenuBarView: View {
+    @Bindable var model: BikeLauncherModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("GTA V: \(model.gtaRunning ? "Running" : "Stopped") · \(model.settingsMode.badgeText)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(model.loomSummary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Divider()
+
+            Button("Start GTBikeV (1600×900 + Loom)") {
+                Task { await model.startBikeSession() }
+            }
+            .disabled(model.isBusy)
+
+            Button("Stop Session & Restore 4K Settings") {
+                Task { await model.stopSessionAndRestore() }
+            }
+            .disabled(model.isBusy)
+
+            Button("Restore settings.xml Only") {
+                Task { await model.restoreSettings(stopGameFirst: false) }
+            }
+            .disabled(model.isBusy || !model.hasBackup)
+
+            Divider()
+
+            Button("Open GTBikeV Launcher Window…") {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "main")
+            }
+
+            Button("Open Loom…") {
+                model.openLoomApp()
+            }
+
+            Divider()
+
+            Button("Quit GTBikeV Launcher") {
+                NSApp.terminate(nil)
+            }
+            .keyboardShortcut("q")
+        }
+    }
+}
+
+// MARK: - App Entry
+
+@main
+struct GTBikeVLauncherApp: App {
+    private let model = BikeLauncherModel()
+
+    var body: some Scene {
+        Window("GTBikeV Launcher", id: "main") {
+            BikeLauncherWindow(model: model)
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+
+        MenuBarExtra("GTBikeV", systemImage: model.gtaRunning ? "bicycle.circle.fill" : "bicycle") {
+            BikeMenuBarView(model: model)
+        }
+    }
+}
