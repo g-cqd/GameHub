@@ -3,6 +3,7 @@ import Foundation
 import LauncherCore
 import Observation
 import SharedLauncher
+import Synchronization
 
 /// The helper's status line, decoded from `BF3Session --status`.
 struct BF3Status: Decodable, Equatable {
@@ -196,15 +197,16 @@ final class BF3Model {
 }
 
 /// The helper processes the starter is running, so quitting can end them before it stops.
+/// `@unchecked` because `Process` is not `Sendable`: the processes are only started, kept and terminated here, under the
+/// lock.
 final class HelperProcesses: @unchecked Sendable {
   static let shared = HelperProcesses()
-  private let lock = NSLock()
-  private var running: [ObjectIdentifier: Process] = [:]
+  private let running = Mutex<[ObjectIdentifier: Process]>([:])
 
-  func insert(_ process: Process) { lock.withLock { running[ObjectIdentifier(process)] = process } }
-  func remove(_ process: Process) { lock.withLock { running[ObjectIdentifier(process)] = nil } }
+  func insert(_ process: Process) { running.withLock { $0[ObjectIdentifier(process)] = process } }
+  func remove(_ process: Process) { running.withLock { $0[ObjectIdentifier(process)] = nil } }
   func terminateAll() {
-    let all = lock.withLock { Array(running.values) }
+    let all = running.withLock { Array($0.values) }
     for process in all where process.isRunning {
       process.terminate()
       process.waitUntilExit()

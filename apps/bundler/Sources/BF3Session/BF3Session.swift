@@ -2,6 +2,7 @@ import AppKit
 import Darwin
 import Foundation
 import LauncherCore
+import Synchronization
 
 /// The helper that does every Windows-side step of the Battlefield 3 app.
 ///
@@ -478,9 +479,8 @@ struct BF3Session {
 }
 
 /// The browser start's completion result, set once from AppKit's completion queue.
-final class OpenFailure: @unchecked Sendable {
-  private let lock = NSLock()
-  private var value: String?
-  func set(_ message: String?) { lock.withLock { value = message } }
-  var message: String? { lock.withLock { value } }
+final class OpenFailure: Sendable {
+  private let value = Mutex<String?>(nil)
+  func set(_ message: String?) { value.withLock { $0 = message } }
+  var message: String? { value.withLock(\.self) }
 }
