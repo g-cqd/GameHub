@@ -42,3 +42,13 @@ Key takeaways:
 - Note on RDR2 `system.xml`: RDR2 uses `<dlssQuality>` (`0`=Perf, `1`=Balanced, `2`=Quality, `3`=UltraPerf, `5`=Off) to actually activate DLSS/MetalFX; setting `<dlssIndex value="0" />` alone while leaving `<dlssQuality value="0" />` keeps MetalFX Performance active.
 - Native 4K Ultra is bottlenecked by both GPU ALU (Ultra shadows, unclamped volumetric raymarch, water physics 4, tree tessellation) and 16 GB unified memory pressure (7.5 GB swap).
 - Keeping **Textures Ultra** + **16× AF** + **High tessellation / ambient lighting / particles / decals / POM / deepsurface** with **Medium shadows / volumetrics / SSAO / trees** and **Low water reflection/refraction & reflections** at **native 2560×1440** (`dlssIndex=0`, `dlssQuality=5`, `fsr2Index=0`, `TAA Medium`, `vSync=0`) delivers crisp native 1440p image quality at ~37.5 FPS with 3.76 GB Metal memory and comfortable RAM headroom; enabling MetalFX Performance (`dlssIndex=3, dlssQuality=0`) on the same preset reaches **59.4 FPS** (16.65 ms GPU).
+
+## Rockstar launcher hanging at start-up (fixed 2026-12-06)
+
+In about a quarter of `hub-4` sessions the launcher never showed its window ("no connection", or nothing loads) and the game launch was dropped. Every such session's log has the same `wine-crash` in `SocialClubHelper.exe` (`libcef.dll`): Chromium's stack sampler copied a suspended thread's stack from its `Rsp` up to its stack base and hit the stack's no-access bottom page. `hub-2` never showed it in 15 sessions.
+
+Cause: Wine 11.23 on macOS returns from a syscall in two steps, first moving `%rsp` past the syscall frame, then making the Mach call that points GSBASE back at the TEB. A suspend signal delivered at the exit of that call made `GetThreadContext` report `%rip` in `ntdll.so` and `%rsp` on the kernel stack, just below the thread's Windows stack. A test program (`SuspendThread` + `GetThreadContext` on a looping thread) got such a context 4 times in 900; CrossOver's Wine 11.0 does not switch GSBASE, so it has no such window.
+
+Fix: Wine fork `restore-20261205` commit `b915aae6b8f` moves a thread caught in that window back to the start of the return sequence, inside the syscall, before suspending it (0 bad contexts in 1800). The hub also restarts the launcher once if its main window does not open within 120 s.
+
+Clearing the Social Club renderer caches (done at every launcher start) is harmless but was not the cause.
