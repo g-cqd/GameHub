@@ -35,8 +35,8 @@ STEAM = ROOT / "Library/Steam"
 UBISOFT = ROOT / "Library/Ubisoft"
 EA_GAMES = ROOT / "EA Games"
 
-# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-2 (hub-1 was retired).
-PROVIDER_RUNTIME = {"steam": "hub-2", "ea": "hub-2", "ubisoft": "hub-2", "direct": "hub-2", "epic": "hub-2", "rockstar": "hub-2"}
+# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-4 (Wine 11.23 + restored fixes + mtld3d 0.16.0 production).
+PROVIDER_RUNTIME = {"steam": "hub-4", "ea": "hub-4", "ubisoft": "hub-4", "direct": "hub-4", "epic": "hub-4", "rockstar": "hub-4"}
 
 # Knowledge about specific games. status: verified (seen working), unverified (never confirmed), blocked (needs anti-cheat that is not bypassed).
 EA_KNOWN = {
@@ -741,7 +741,7 @@ def session_env(rt, provider, opts):
     fx = metalfx_factor(opts.metalfx) if opts.metalfx else None
     scoped = provider in SCOPED_FX
     ext = rtp / "lib/external"
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "USER": "Player", "HOME": str(HOME), "TMPDIR": str(TEMP),
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "USER": "crossover", "HOME": str(HOME), "TMPDIR": str(TEMP),
            "WINEPREFIX": str(PREFIX), "WINEMSYNC": os.environ.get("HUB_WINEMSYNC", "1"), "WINEDEBUG": opts.debug or "-all",
            "WINEDLLOVERRIDES": "mscoree,mshtml=d;winemenubuilder.exe=d", "WINE_COMPATDB": compat_db(rt, opts.dxgi or "dxmt", game_env(provider, fx))}
     if ext.is_dir():
