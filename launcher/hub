@@ -1308,15 +1308,22 @@ def start_provider(provider, rt, opts):
         exe = rockstar_client()
         if not exe:
             die("Rockstar Games Launcher not found in the prefix")
-        clear_rockstar_renderer_cache()
-        log = LOGS / f"rockstar-{stamp()}.log"
         own = PREFIX / "drive_c/users/crossover/Documents/Rockstar Games/Launcher/launcher.log"
-        since = time.strftime("%Y-%m-%d %H:%M:%S")
-        spawn(rt, env, [unix_to_win(exe)], log)
-        print(f"starting Rockstar Games Launcher on {rt} (log {log})")
-        # a request to start a game sent before the launcher's MainWindow is Active is ignored
-        wait_for(lambda: rockstar_ui_active(log_tail_from(own, 0), since), 120,
-                 "the Rockstar launcher to sign in and open its main window (sign in if it asks)")
+        for attempt in (1, 2):
+            clear_rockstar_renderer_cache()
+            log = LOGS / f"rockstar-{stamp()}.log"
+            since = time.strftime("%Y-%m-%d %H:%M:%S")
+            spawn(rt, env, [unix_to_win(exe)], log)
+            print(f"starting Rockstar Games Launcher on {rt} (log {log})")
+            # a request to start a game sent before the launcher's MainWindow is Active is ignored
+            if wait_for(lambda: rockstar_ui_active(log_tail_from(own, 0), since), 120,
+                        "the Rockstar launcher to sign in and open its main window (sign in if it asks)"):
+                break
+            if attempt == 2:
+                die(f"the Rockstar launcher did not open its main window (see {log})")
+            # its Social Club UI helper died (the launcher then waits for a window forever): start it again
+            print("restarting the Rockstar launcher")
+            stop_all(rt)
         time.sleep(2)   # let SocialClubHelper settle before sending -minmodeApp
     return env
 
