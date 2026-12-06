@@ -55,7 +55,12 @@ OTHER_KNOWN = {  # standalone installs under Library/Ubisoft/games and Library/E
 ROCKSTAR_GAMES = {
     # Installed under the Rockstar Games launcher (hub start rockstar); the launcher is the single entry point.
     # app is the title id Rockstar's command line expects (launcher logs show `-minmodeApp=rdr2`).
-    "Red Dead Redemption 2": dict(exe="RDR2.exe", app="rdr2"),
+    "Red Dead Redemption 2": dict(
+        exe="RDR2.exe",
+        app="rdr2",
+        status="verified",
+        note="hub-4 + D3DMetal 4.0b2 (-dx12, MetalFX ready); DualShock 4 via Hidraw=1; RetinaMode=n for 2560x1440 Direct fullscreen",
+    ),
 }
 # Game processes that get DXMT settings of their own as env= fields of a compat rule: DXMT's info log in Hub/Logs/dxmt-<folder>/,
 # launcher/settings/<folder>/dxmt.conf when it exists, the HUB_DXMT_HUD/HUB_DXMT_DUMP switches and, under SCOPED_FX, --metalfx.
@@ -124,7 +129,10 @@ QUICKSTARTS = {
     ),
 }
 # Per-game settings kept across sessions: (settings file inside the prefix, golden copy in this repo)
-SETTINGS = {"318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini")}
+SETTINGS = {
+    "318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini"),
+    "Red Dead Redemption 2": ("drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", "settings/RDR2/system.xml"),
+}
 
 # ---------------------------------------------------------------- display adaptation
 
@@ -145,10 +153,15 @@ GAME_DISPLAY_ADAPTERS = {
     "Need for Speed (2015)": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "Need for Speed": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "GTAV": ("gtav", "drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml", True),
+    "Red Dead Redemption 2": ("rdr2", "drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", False),
     "Command & Conquer: Generals": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Data/Options.ini", False),
     "Command & Conquer Generals Zero Hour": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Zero Hour Data/Options.ini", False),
     "Act of Aggression": ("aoa", "drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", False),
 }
+
+# Games whose fullscreen swapchain fills the display only when Wine RetinaMode is off (otherwise 2560x1440 sits in
+# the top-left quarter of a 5K backing buffer under D3DMetal).
+GAME_RETINA_MODE = {"Red Dead Redemption 2": "n"}
 
 
 K_DISPLAY_MODE_NATIVE_FLAG = 0x02000000   # IOGraphicsTypes.h kDisplayModeNativeFlag
@@ -280,6 +293,17 @@ def update_gtav_settings_text(text, width, height, hz_int):
     return text
 
 
+def update_rdr2_settings_text(text, width, height, hz_int):
+    """Update RDR2 system.xml with screenWidth/screenHeight (fullscreen & windowed) and refresh rate."""
+    text = re.sub(r'<screenWidth\s+value="[^"]*"', f'<screenWidth value="{width}"', text)
+    text = re.sub(r'<screenHeight\s+value="[^"]*"', f'<screenHeight value="{height}"', text)
+    text = re.sub(r'<screenWidthWindowed\s+value="[^"]*"', f'<screenWidthWindowed value="{width}"', text)
+    text = re.sub(r'<screenHeightWindowed\s+value="[^"]*"', f'<screenHeightWindowed value="{height}"', text)
+    text = re.sub(r'<refreshRateNumerator\s+value="[^"]*"', f'<refreshRateNumerator value="{hz_int * 1000}"', text)
+    text = re.sub(r'<refreshRateDenominator\s+value="[^"]*"', '<refreshRateDenominator value="1000"', text)
+    return text
+
+
 def update_ini_resolution_text(text, key, value_str):
     """Update an INI file resolution entry like 'Resolution = 1920 1080'."""
     pattern = re.compile(r'^[ \t]*' + re.escape(key) + r'[ \t]*=.*$', re.MULTILINE)
@@ -314,6 +338,8 @@ def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="fros
         updated = update_profile_text(text, width, height, hz_int, hz_float)
     elif kind == "gtav":
         updated = update_gtav_settings_text(text, width, height, hz_int)
+    elif kind == "rdr2":
+        updated = update_rdr2_settings_text(text, width, height, hz_int)
     elif kind == "generals":
         updated = update_ini_resolution_text(text, "Resolution", f"{width} {height}")
     elif kind == "aoa":
@@ -385,6 +411,8 @@ def adapt_game_display(game_name, verbose=True):
     target_w, target_h, hz_int, hz_float, retina_mode = compute_display_settings(
         point_w, point_h, pixel_w, pixel_h, refresh_hz, high_dpi=high_dpi
     )
+    if game_name in GAME_RETINA_MODE:
+        retina_mode = GAME_RETINA_MODE[game_name]
     if not running_runtime():
         reg_updated = update_user_reg_retina(PREFIX / "user.reg", retina_mode)
         if reg_updated and verbose:
@@ -816,10 +844,41 @@ def rockstar_client():
     return p if p.is_file() else None
 
 
+def clear_rockstar_renderer_cache():
+    """Drop SocialClubHelper's Chromium GPU/shader/code caches (keeps login/cookies).
+    After an abrupt stop these caches can wedge the renderer into a 'no connection' restart loop."""
+    base = PREFIX / "drive_c/users/crossover/AppData/Local/Rockstar Games/Social Club/Launcher/Renderer"
+    for rel in ("GrShaderCache", "GraphiteDawnCache", "Default/GPUCache", "Default/Code Cache"):
+        shutil.rmtree(base / rel, ignore_errors=True)
+
+
 def rockstar_online(text, since):
     """Whether the launcher's own log (`text`; lines start with "[YYYY-MM-DD HH:MM:SS.mmm]") shows a sign-in at or after
     `since` ("YYYY-MM-DD HH:MM:SS"). The file is replaced at each start, and may still be the previous session's."""
     return any("SIGNED ONLINE" in line and line[1:20] >= since for line in text.splitlines())
+
+
+def rockstar_ui_active(text, since):
+    """Whether the Rockstar launcher has signed in AND finished bringing up its MainWindow at or after `since`.
+    External launch requests (-minmodeApp=...) sent before MainWindow is Active are ignored with
+    'Ignoring game launch request due to main window unavailable'."""
+    in_main = False
+    online = False
+    active = False
+    for line in text.splitlines():
+        if line[1:20] < since:
+            continue
+        if "SIGNED ONLINE" in line:
+            online = True
+        if "UiWindowController::SetContext: Auth -> MainWindow" in line:
+            in_main = True
+            active = False
+        elif in_main and "UiWindowController::SetState:" in line:
+            if line.rstrip().endswith("-> Active"):
+                active = True
+            else:
+                active = False
+    return online and active
 
 
 def epic_client():
@@ -1249,13 +1308,16 @@ def start_provider(provider, rt, opts):
         exe = rockstar_client()
         if not exe:
             die("Rockstar Games Launcher not found in the prefix")
+        clear_rockstar_renderer_cache()
         log = LOGS / f"rockstar-{stamp()}.log"
         own = PREFIX / "drive_c/users/crossover/Documents/Rockstar Games/Launcher/launcher.log"
         since = time.strftime("%Y-%m-%d %H:%M:%S")
         spawn(rt, env, [unix_to_win(exe)], log)
         print(f"starting Rockstar Games Launcher on {rt} (log {log})")
-        # a request to start a game sent before the launcher listens is dropped: its second instance just exits
-        wait_for(lambda: rockstar_online(log_tail_from(own, 0), since), 120, "the Rockstar launcher to sign in (sign in if it asks)")
+        # a request to start a game sent before the launcher's MainWindow is Active is ignored
+        wait_for(lambda: rockstar_ui_active(log_tail_from(own, 0), since), 120,
+                 "the Rockstar launcher to sign in and open its main window (sign in if it asks)")
+        time.sleep(2)   # let SocialClubHelper settle before sending -minmodeApp
     return env
 
 
@@ -1386,6 +1448,9 @@ def play(args):
         stop_all(cur_rt)
         up = set()
     env = session_env(rt, provider, args)
+    # Apply display settings & Wine RetinaMode BEFORE starting the provider/wineserver so user.reg takes effect immediately.
+    if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
+        adapt_game_display(g.name)
     # Epic: epic_launch_uri (re)starts the launcher itself with the launch request
     need = provider if provider in ("steam", "ea", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
     if provider == "epic":
@@ -1400,15 +1465,16 @@ def play(args):
     if g.status != "verified":
         print(f"note: {g.name} has not been confirmed working here ({g.note or 'unverified'})")
     # per-game settings
-    if g.id in SETTINGS:
-        rel, golden = SETTINGS[g.id]
+    settings_key = g.id if g.id in SETTINGS else (g.name if g.name in SETTINGS else None)
+    if settings_key:
+        rel, golden = SETTINGS[settings_key]
         live, keep = PREFIX / rel, STATE / g.name.replace(" ", "") / Path(rel).name
         live.parent.mkdir(parents=True, exist_ok=True)
         keep.parent.mkdir(parents=True, exist_ok=True)
         if not live.exists():
             shutil.copy2(keep if keep.exists() else HERE / golden, live)
-    if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
-        adapt_game_display(g.name)
+            if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
+                adapt_game_display(g.name)
     apply_game_mod_mode(rt, env, g, mod_name)
     needs_ble = bool(mod_name and GAME_MODS.get(g.name, {}).get(mod_name, {}).get("ble_bridge"))
     if needs_ble and g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
@@ -1498,8 +1564,8 @@ def play(args):
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_trim_later", provider, str(TRIM_DELAY)], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print(f"the {provider} launcher will be stopped in {TRIM_DELAY} s to free memory (--keep-launcher to prevent)")
-        if g.id in SETTINGS:   # copy the settings the game saved once it exits
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_keep", g.id], start_new_session=True,
+        if settings_key:   # copy the settings the game saved once it exits
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_keep", settings_key], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         sys.exit(1)
@@ -1701,7 +1767,7 @@ def activate_later(pid, delay):
 
 
 def keep_settings(gid):
-    games = [g for g in discover() if g.id == gid]
+    games = [g for g in discover() if g.id == gid or g.name == gid]
     if not games:
         return
     g = games[0]

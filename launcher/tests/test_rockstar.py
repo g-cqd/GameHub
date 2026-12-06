@@ -63,12 +63,71 @@ class RockstarSignInTests(unittest.TestCase):
     LOG = ('[2026-11-14 22:32:37.052] [DISPLAY] [Main ] [minmode] Starting up normally.\n'
            '[2026-11-14 22:32:54.364] [DISPLAY] [Main ] [rline_presence] Gamer:"x"[handle=SC 1] SIGNED ONLINE\n')
 
+    READY_LOG = (
+        '[2026-12-06 02:57:27.449] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: WaitForWindow -> Active\n'
+        '[2026-12-06 02:57:30.092] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetContext: Auth -> MainWindow\n'
+        '[2026-12-06 02:57:30.092] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: Active -> WaitForBrowser\n'
+        '[2026-12-06 02:57:30.197] [DISPLAY] [Main ] [rline_presence] Gamer:"x"[handle=SC 1] SIGNED ONLINE\n'
+        '[2026-12-06 02:57:30.207] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: WaitForWindow -> Active\n'
+    )
+
+    STUCK_LOG = (
+        '[2026-12-06 02:43:33.584] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetContext: Auth -> MainWindow\n'
+        '[2026-12-06 02:43:33.660] [DISPLAY] [Main ] [rline_presence] Gamer:"x"[handle=SC 1] SIGNED ONLINE\n'
+        '[2026-12-06 02:43:33.666] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: WaitForWindow -> Active\n'
+        '[2026-12-06 02:43:36.612] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: Active -> WaitForBrowser\n'
+    )
+
     def test_a_sign_in_of_this_start_counts(self):
         self.assertTrue(hub.rockstar_online(self.LOG, "2026-11-14 22:32:30"))
 
     def test_the_previous_sessions_sign_in_does_not(self):
         self.assertFalse(hub.rockstar_online(self.LOG, "2026-11-14 22:40:00"))
         self.assertFalse(hub.rockstar_online("", "2026-11-14 22:40:00"))
+
+    def test_ui_active_requires_signed_online_and_active_main_window(self):
+        self.assertTrue(hub.rockstar_ui_active(self.READY_LOG, "2026-12-06 02:57:20"))
+        self.assertFalse(hub.rockstar_ui_active(self.LOG, "2026-11-14 22:32:30"))
+        self.assertFalse(hub.rockstar_ui_active(self.STUCK_LOG, "2026-12-06 02:43:20"))
+        self.assertFalse(hub.rockstar_ui_active(self.READY_LOG, "2026-12-06 03:00:00"))
+
+    def test_rdr2_display_and_settings_adapter(self):
+        xml = (
+            '    <screenWidth value="3840" />\n'
+            '    <screenHeight value="2160" />\n'
+            '    <screenWidthWindowed value="3840" />\n'
+            '    <screenHeightWindowed value="2160" />\n'
+            '    <refreshRateNumerator value="60000" />\n'
+            '    <refreshRateDenominator value="1000" />\n'
+        )
+        out = hub.update_rdr2_settings_text(xml, 2560, 1440, 120)
+        self.assertIn('<screenWidth value="2560"', out)
+        self.assertIn('<screenHeight value="1440"', out)
+        self.assertIn('<screenWidthWindowed value="2560"', out)
+        self.assertIn('<screenHeightWindowed value="1440"', out)
+        self.assertIn('<refreshRateNumerator value="120000"', out)
+        self.assertEqual(hub.GAME_RETINA_MODE["Red Dead Redemption 2"], "n")
+        self.assertEqual(hub.GAME_DISPLAY_ADAPTERS["Red Dead Redemption 2"][0], "rdr2")
+        self.assertFalse(hub.GAME_DISPLAY_ADAPTERS["Red Dead Redemption 2"][2])
+        if hasattr(hub, "cap_render_size"):
+            self.assertEqual(hub.cap_render_size("Red Dead Redemption 2", 3840, 2160), (2560, 1440))
+
+    def test_clear_rockstar_renderer_cache_keeps_cookies(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d) / "drive_c/users/crossover/AppData/Local/Rockstar Games/Social Club/Launcher/Renderer"
+            (base / "GrShaderCache").mkdir(parents=True)
+            (base / "GrShaderCache/blob").write_text("x")
+            (base / "Default/GPUCache").mkdir(parents=True)
+            (base / "Default/GPUCache/idx").write_text("y")
+            (base / "Default/Cookies").write_text("auth-cookie")
+            old, hub.PREFIX = hub.PREFIX, Path(d)
+            try:
+                hub.clear_rockstar_renderer_cache()
+            finally:
+                hub.PREFIX = old
+            self.assertFalse((base / "GrShaderCache").exists())
+            self.assertFalse((base / "Default/GPUCache").exists())
+            self.assertTrue((base / "Default/Cookies").is_file())
 
 
 if __name__ == "__main__":
