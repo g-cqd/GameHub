@@ -106,6 +106,13 @@ GAME_MODS = {
                       "Scripts/BLE_Receiver.dll", "Scripts/BLE_Receiver.dll.winrt", "Scripts/ANT_Receiver.dll",
                       "GTA5.exe.config"),
         ),
+        "gtbikevswift": dict(
+            exe="GTA5.exe",
+            dll_overrides={"dinput8": ("native,builtin", "builtin")},
+            ble_bridge=False,
+            swift_daemon=True,
+            requires=("ScriptHookV.dll", "dinput8.dll", "GTBikeVShim.asi"),
+        ),
     },
 }
 
@@ -126,6 +133,15 @@ QUICKSTARTS = {
         description="GTA V with GTBikeV smart-trainer mod (ScriptHookV + SHVDN + CoreBluetooth BLE bridge + DX11)",
         requires=GAME_MODS["GTAV"]["gtbikev"]["requires"],
         ble_bridge=True,
+    ),
+    "gtav-bike-swift": dict(
+        game="GTAV",
+        mod="gtbikevswift",
+        aliases=("gtbikev-swift", "gta5-bike-swift"),
+        description="GTA V with zero-CLR GTBikeVShim.asi + native ARM64 Swift gtbikev-daemon (CoreBluetooth + UDP 127.0.0.1:47120)",
+        requires=GAME_MODS["GTAV"]["gtbikevswift"]["requires"],
+        ble_bridge=False,
+        swift_daemon=True,
     ),
 }
 # Per-game settings kept across sessions: (settings file inside the prefix, golden copy in this repo)
@@ -237,6 +253,24 @@ def get_display_facts():
         return int(main_id), point_w, point_h, panel_w, panel_h, refresh_hz
     except Exception:
         return 1, 1920, 1080, 1920, 1080, 60.0
+
+
+# Render-resolution caps (rendered height in pixels) for games whose memory use at the display's native size outgrows a
+# 16 GB Mac. GTA V at 3840x2160 grew GPU memory by ~2.6 GB on explosions and flashes, pushed the Mac into swap and froze
+# the game on a white frame for several seconds (2026-11-28); the game scales its render size to the full screen.
+GAME_RENDER_HEIGHT_CAP = {"GTAV": 1440, "Red Dead Redemption 2": 1440}
+
+
+def cap_render_size(game_name, width, height):
+    """`width` x `height` scaled down (aspect kept, even sizes) to the game's GAME_RENDER_HEIGHT_CAP; unchanged otherwise.
+    HUB_RENDER_HEIGHT_CAP overrides the cap (0 turns it off)."""
+    cap = GAME_RENDER_HEIGHT_CAP.get(game_name)
+    env_cap = os.environ.get("HUB_RENDER_HEIGHT_CAP")
+    if env_cap is not None and env_cap.strip().isdigit():
+        cap = int(env_cap) or None
+    if not cap or height <= cap:
+        return width, height
+    return int(round(width * cap / height / 2)) * 2, cap
 
 
 def compute_display_settings(point_w, point_h, pixel_w, pixel_h, refresh_hz, high_dpi=False):
@@ -413,6 +447,7 @@ def adapt_game_display(game_name, verbose=True):
     )
     if game_name in GAME_RETINA_MODE:
         retina_mode = GAME_RETINA_MODE[game_name]
+    target_w, target_h = cap_render_size(game_name, target_w, target_h)
     if not running_runtime():
         reg_updated = update_user_reg_retina(PREFIX / "user.reg", retina_mode)
         if reg_updated and verbose:
@@ -458,6 +493,7 @@ def watch_display_loop(game_name, interval=2.0):
             target_w, target_h, hz_int, hz_float, _ = compute_display_settings(
                 cur_state[1], cur_state[2], pixel_w, pixel_h, refresh_hz, high_dpi=high_dpi
             )
+            target_w, target_h = cap_render_size(game_name, target_w, target_h)
             prof_path = PREFIX / rel
             changed = adapt_profile_file(prof_path, target_w, target_h, hz_int, hz_float, kind=kind)
             log(f"display changed to {target_w}x{target_h}@{hz_int}Hz (display {main_id}, profile_updated={changed})")
@@ -745,6 +781,8 @@ def game_env(provider, fx):
         conf = HERE / "settings" / folder / "dxmt.conf"
         if conf.is_file():
             env.append(f"DXMT_CONFIG_FILE={conf}")   # a unix path: DXMT cannot open the same file given as Z:\\...
+        if os.environ.get("HUB_DXMT_MEMTRACE"):   # debug: log Metal memory growth per frame and big allocations (needs the gtav-memtrace DXMT build)
+            env.append("DXMT_MEMTRACE=1")
         if os.environ.get("HUB_DXMT_HUD"):   # debug: Apple's Metal HUD with DXMT's lines (for example "MetalFX: Spatial", "Scale: 1920x1200->3600x2250")
             env.append("MTL_HUD_ENABLED=1")
         if fx:
@@ -785,6 +823,14 @@ def session_env(rt, provider, opts):
     if fx and not scoped:
         env["DXMT_METALFX_SPATIAL_SWAPCHAIN"] = "1"
         env["DXMT_CONFIG"] = f"d3d11.metalSpatialUpscaleFactor={fx}"
+    msync_fast = os.environ.get("HUB_MSYNC_FAST")
+    if msync_fast and Path(msync_fast).is_file():
+        existing = env.get("DYLD_INSERT_LIBRARIES", "")
+        env["DYLD_INSERT_LIBRARIES"] = f"{msync_fast}:{existing}" if existing else msync_fast
+        if os.environ.get("MSYNC_FAST_STATS"):
+            env["MSYNC_FAST_STATS"] = os.environ["MSYNC_FAST_STATS"]
+        if os.environ.get("MSYNC_FAST_SPIN"):
+            env["MSYNC_FAST_SPIN"] = os.environ["MSYNC_FAST_SPIN"]
     return env
 
 
@@ -1384,12 +1430,14 @@ def game_mod_override_changes(game_name, mod_name):
         return []
     if mod_name is not None and mod_name not in mods:
         die(f"unknown mod '{mod_name}' for {game_name} (known: {', '.join(sorted(mods))})")
-    changes = []
+    merged = {}
     for name, spec in mods.items():
         enabled = (name == mod_name)
         for dll, (on_mode, off_mode) in spec.get("dll_overrides", {}).items():
-            changes.append((spec["exe"], dll, on_mode if enabled else off_mode))
-    return changes
+            key = (spec["exe"], dll)
+            if enabled or key not in merged:
+                merged[key] = on_mode if enabled else off_mode
+    return [(exe, dll, mode) for (exe, dll), mode in merged.items()]
 
 
 def apply_game_mod_mode(rt, env, g, mod_name):
@@ -1483,9 +1531,14 @@ def play(args):
             if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
                 adapt_game_display(g.name)
     apply_game_mod_mode(rt, env, g, mod_name)
-    needs_ble = bool(mod_name and GAME_MODS.get(g.name, {}).get(mod_name, {}).get("ble_bridge"))
+    mod_spec = GAME_MODS.get(g.name, {}).get(mod_name, {}) if mod_name else {}
+    needs_ble = bool(mod_spec.get("ble_bridge"))
+    needs_swift_daemon = bool(mod_spec.get("swift_daemon"))
     if needs_ble and g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
         start_ble_bridge()
+    if needs_swift_daemon:
+        if not start_gtbikev_daemon():
+            die(f"{g.name} mod '{mod_name}': GTBikeVSwift daemon failed to start (see {LOGS / 'gtbikev-daemon.log'})")
     offsets = {"console": size(STEAM / "logs/console_log.txt")}
     plog = LOGS / f"play-{norm(g.name)}-{stamp()}.log"
     if provider == "steam":
@@ -1585,6 +1638,48 @@ def play(args):
 BLE_BRIDGE_SRC = HERE.parent / "tools/gtbikev-mac"
 BLE_BRIDGE_APP = STATE / "bin/BLE Bridge.app"
 BLE_GAMES = {"GTAV": "Scripts/BLE_Receiver.dll.winrt"}
+GTBIKEV_SWIFT_DAEMON_APP = STATE / "bin/GTBikeVSwift Daemon.app"
+GTBIKEV_SWIFT_REPO = Path(os.environ.get("GTBIKEV_SWIFT_REPO", str(Path.home() / "Developer/g-cqd/GTBikeVSwift")))
+
+
+def gtbikev_daemon_pids():
+    return [pid for pid, _, cmd in ps() if cmd.endswith("GTBikeVSwift Daemon.app/Contents/MacOS/gtbikev-daemon")]
+
+
+def gtbikev_daemon_app():
+    exe = GTBIKEV_SWIFT_DAEMON_APP / "Contents/MacOS/gtbikev-daemon"
+    if exe.exists():
+        return GTBIKEV_SWIFT_DAEMON_APP
+    deploy = GTBIKEV_SWIFT_REPO / "Scripts/deploy-live.sh"
+    if deploy.is_file():
+        r = subprocess.run([str(deploy), "build-app"], capture_output=True, text=True, check=False)
+        if r.returncode == 0 and exe.exists():
+            return GTBIKEV_SWIFT_DAEMON_APP
+        print(f"hub: cannot build GTBikeVSwift Daemon.app: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
+    else:
+        print(f"hub: GTBikeVSwift Daemon.app not found at {GTBIKEV_SWIFT_DAEMON_APP}", file=sys.stderr)
+    return None
+
+
+def start_gtbikev_daemon():
+    if gtbikev_daemon_pids():
+        return True
+    app = gtbikev_daemon_app()
+    if not app:
+        return False
+    log = LOGS / "gtbikev-daemon.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    open_cmd = ["open", "-g", "-j", "--stdout", str(log), "--stderr", str(log)]
+    for var in ("GTBIKEV_SIM_PROFILE", "GTBIKEV_DOCS_DIR", "GTBIKEV_ACTIVITIES_DIR",
+                "GTBIKEV_WORKOUTS_DIR", "GTBIKEV_CONFIG", "GTBIKEV_IPC_PORT"):
+        val = os.environ.get(var)
+        if val:
+            open_cmd += ["--env", f"{var}={val}"]
+    open_cmd.append(str(app))
+    subprocess.run(open_cmd, check=False)
+    ok = wait_for(gtbikev_daemon_pids, 10, "the GTBikeVSwift daemon to start", every=1)
+    print(f"GTBikeVSwift daemon running (log {log})" if ok else f"hub: the GTBikeVSwift daemon did not start; see {log}")
+    return bool(ok)
 
 
 def ble_bridge_app():
@@ -1685,6 +1780,9 @@ def cmd_quickstart(args):
         if spec.get("ble_bridge"):
             bridge = "running" if ble_bridge_pids() else ("built" if (BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge").exists() else "not built yet")
             print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (BLE bridge: {bridge})")
+        elif spec.get("swift_daemon"):
+            daemon = "running" if gtbikev_daemon_pids() else ("built" if (GTBIKEV_SWIFT_DAEMON_APP / "Contents/MacOS/gtbikev-daemon").exists() else "not built yet")
+            print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (GTBikeVSwift daemon: {daemon})")
         else:
             print(f"[ok] quickstart {key}: {g.name} vanilla ready (mods bypassed via builtin dinput8)")
         return
@@ -1702,6 +1800,18 @@ def cmd_ble_bridge(args):
         print(f"BLE bridge: {'running' if ble_bridge_pids() else 'not running'}")
     else:
         start_ble_bridge()
+
+
+def cmd_gtbikev_daemon(args):
+    if args.action == "stop":
+        for pid in gtbikev_daemon_pids():
+            os.kill(pid, 15)
+        print("GTBikeVSwift daemon stopped")
+    elif args.action == "status":
+        print(f"GTBikeVSwift daemon: {'running' if gtbikev_daemon_pids() else 'not running'}")
+    else:
+        if not start_gtbikev_daemon():
+            sys.exit(1)
 
 
 ACTIVATE_SRC = HERE / "macos/activate-handoff.swift"
@@ -1923,6 +2033,8 @@ def main():
     sub.add_parser("doctor").set_defaults(f=cmd_doctor)
     p = sub.add_parser("ble-bridge", help="the Mac Bluetooth bridge for GTBikeV (started by `hub play gtav` when installed)")
     p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_ble_bridge)
+    p = sub.add_parser("gtbikev-daemon", help="the native ARM64 Swift daemon for gtav-bike-swift (UDP 127.0.0.1:47120)")
+    p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_gtbikev_daemon)
     p = sub.add_parser("quickstart", aliases=["qs"], help="list or run registered quick starts (e.g. `hub quickstart gtav-bike`)")
     p.add_argument("name", nargs="?"); p.add_argument("--list", action="store_true"); p.add_argument("--check", action="store_true")
     common(p)

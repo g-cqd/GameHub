@@ -28,6 +28,16 @@ class QuickStartTests(unittest.TestCase):
             self.assertEqual(spec["mod"], "gtbikev")
             self.assertTrue(spec["ble_bridge"])
 
+    def test_gtav_bike_swift_quickstart_resolves_and_enables_swift_daemon(self):
+        for query in ("gtav-bike-swift", "gtbikev-swift", "gta5-bike-swift"):
+            key, spec = hub.resolve_quickstart(query)
+            self.assertEqual(key, "gtav-bike-swift")
+            self.assertEqual(spec["game"], "GTAV")
+            self.assertEqual(spec["mod"], "gtbikevswift")
+            self.assertFalse(spec["ble_bridge"])
+            self.assertTrue(spec["swift_daemon"])
+            self.assertTrue(hub.GAME_MODS["GTAV"]["gtbikevswift"]["swift_daemon"])
+
     def test_unknown_quickstart_returns_none(self):
         self.assertEqual(hub.resolve_quickstart("nonexistent"), (None, None))
 
@@ -50,6 +60,10 @@ class QuickStartTests(unittest.TestCase):
         )
         self.assertEqual(
             hub.game_mod_override_changes("GTAV", "gtbikev"),
+            [("GTA5.exe", "dinput8", "native,builtin")],
+        )
+        self.assertEqual(
+            hub.game_mod_override_changes("GTAV", "gtbikevswift"),
             [("GTA5.exe", "dinput8", "native,builtin")],
         )
         self.assertEqual(hub.game_mod_override_changes("Red Dead Redemption 2", None), [])
