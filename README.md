@@ -51,7 +51,6 @@ See [`launcher/README.md`](launcher/README.md) for the layout of the volume, the
 | `docs/` | Documentation of how things work today; start at [`docs/README.md`](docs/README.md) |
 | `development/` | The project's rules ([`WHITE-PAPER.md`](development/WHITE-PAPER.md)), decisions (`adr/`), work items (`roadmap/`) and the day-by-day `diary/` |
 | `research/` | Scripts from the EA anti-cheat investigation |
-| `archive/` | Finished work kept for reference |
 
 ## Documentation entry points
 
