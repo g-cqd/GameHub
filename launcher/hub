@@ -802,6 +802,52 @@ def compat_db(rt, gd="dxmt", exe_env=None):
     return "\n".join(lines)
 
 
+OMNISCALE_DYLIB = Path(os.environ.get(
+    "HUB_OMNISCALE_DYLIB",
+    str(ROOT / "Tools/OmniScale/MFXSwitchRuntimeBundled/Launcher/lib/libMFXSwitchRuntime.dylib"),
+))
+OMNISCALE_MODELS = {
+    "fsr4-full": "mfx.amd.fsr.4.1.1",
+    "fsr4-full-rg": "fsr.4.1.1.rg",
+    "system": "system",
+}
+
+
+def apply_upscaler_env(env, upscaler):
+    """Configure Apple MetalFX or OmniScale/MFXSwitch FSR 4 injection on `env`."""
+    if not upscaler or upscaler == "default":
+        return
+    env["D3DM_ENABLE_METALFX"] = "1"
+    if upscaler == "metalfx":
+        return
+    model_id = OMNISCALE_MODELS.get(upscaler)
+    if not model_id:
+        die(f"unknown --upscaler {upscaler!r} (choose: default, metalfx, fsr4-full, fsr4-full-rg, system)")
+    if not OMNISCALE_DYLIB.is_file():
+        print(f"hub: OmniScale runtime not found at {OMNISCALE_DYLIB}; falling back to Apple MetalFX", file=sys.stderr)
+        return
+    existing = env.get("DYLD_INSERT_LIBRARIES", "")
+    libs = [x for x in existing.split(":") if x]
+    if str(OMNISCALE_DYLIB) not in libs:
+        libs.append(str(OMNISCALE_DYLIB))
+    env["DYLD_INSERT_LIBRARIES"] = ":".join(libs)
+    env["MFXSWITCH_BUNDLED_DEFAULT"] = model_id
+
+
+def ensure_rockstar_socialclub_config():
+    """Keep Social Club's dxmt.conf GPU spoof in place so Rockstar sign-in doesn't regress to #1.000.7."""
+    src = HERE / "settings/Rockstar/dxmt.conf"
+    sc_dir = PREFIX / "drive_c/Program Files/Rockstar Games/Social Club"
+    if not src.is_file() or not sc_dir.is_dir():
+        return False
+    dst = sc_dir / "dxmt.conf"
+    want = src.read_bytes()
+    if dst.is_file() and dst.read_bytes() == want:
+        return False
+    dst.write_bytes(want)
+    return True
+
+
 def session_env(rt, provider, opts):
     rtp = RUNTIMES / rt
     fx = metalfx_factor(opts.metalfx) if opts.metalfx else None
@@ -821,6 +867,7 @@ def session_env(rt, provider, opts):
            "WINEDLLOVERRIDES": "mscoree,mshtml=d;winemenubuilder.exe=d", "WINE_COMPATDB": compat_db(rt, opts.dxgi or "dxmt", game_env(provider, fx))}
     if tz:
         env["TZ"] = tz
+    apply_upscaler_env(env, getattr(opts, "upscaler", None) or os.environ.get("HUB_UPSCALER"))
     if ext.is_dir():
         env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{ext}:{ext}/media:{ext}/vulkan"
         env["VK_ICD_FILENAMES"] = f"{ext}/vulkan/MoltenVK_icd.json"
@@ -846,7 +893,7 @@ def session_env(rt, provider, opts):
 
 
 def signature(rt, provider, opts):
-    return {"runtime": rt, "provider": provider, "metalfx": opts.metalfx, "dxgi": opts.dxgi or "dxmt", "debug": opts.debug}
+    return {"runtime": rt, "provider": provider, "metalfx": opts.metalfx, "dxgi": opts.dxgi or "dxmt", "debug": opts.debug, "upscaler": getattr(opts, "upscaler", None)}
 
 
 def spawn(rt, env, args, log, cwd=None):
@@ -1365,6 +1412,7 @@ def start_provider(provider, rt, opts):
         exe = rockstar_client()
         if not exe:
             die("Rockstar Games Launcher not found in the prefix")
+        ensure_rockstar_socialclub_config()
         own = PREFIX / "drive_c/users/crossover/Documents/Rockstar Games/Launcher/launcher.log"
         for attempt in (1, 2):
             clear_rockstar_renderer_cache()
@@ -1397,7 +1445,7 @@ def session_opts():
         session = json.loads((STATE / "session.json").read_text())
     except (OSError, ValueError):
         session = {}
-    return argparse.Namespace(metalfx=session.get("metalfx"), dxgi=session.get("dxgi"), debug=session.get("debug"))
+    return argparse.Namespace(metalfx=session.get("metalfx"), dxgi=session.get("dxgi"), debug=session.get("debug"), upscaler=session.get("upscaler"))
 
 
 def quit_steam(rt, timeout=30):
@@ -1499,8 +1547,8 @@ def play(args):
         session = json.loads((STATE / "session.json").read_text())
     except (OSError, ValueError):
         session = {}
-    # launcher environment (runtime, MetalFX, backend, WINEDEBUG) is fixed when the launcher starts: an explicit different option needs a restart
-    changed = provider in up and any(getattr(args, k) is not None and getattr(args, k) != session.get(k) for k in ("metalfx", "dxgi", "debug"))
+    # launcher environment (runtime, MetalFX, backend, WINEDEBUG, upscaler) is fixed when the launcher starts: an explicit different option needs a restart
+    changed = provider in up and any(getattr(args, k, None) is not None and getattr(args, k, None) != session.get(k) for k in ("metalfx", "dxgi", "debug", "upscaler"))
     other_launchers = up - {provider}
     needs_restart = bool(cur_rt) and (cur_rt != rt or changed or bool(other_launchers))
     if needs_restart:
@@ -1631,7 +1679,8 @@ def play(args):
         if g.name in GAME_DISPLAY_ADAPTERS:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch_display", g.name], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if provider in AUTO_TRIM_PROVIDERS and not args.keep_launcher:   # free the launcher's memory once the game has had time to start up
+        should_trim = ((provider in AUTO_TRIM_PROVIDERS) or getattr(args, "trim", False)) and not args.keep_launcher and provider in TRIM_PATTERNS
+        if should_trim:   # free the launcher's memory once the game has had time to start up
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_trim_later", provider, str(TRIM_DELAY)], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print(f"the {provider} launcher will be stopped in {TRIM_DELAY} s to free memory (--keep-launcher to prevent)")
@@ -1924,6 +1973,44 @@ def cmd_list(args):
         print("  ".join(r[i].ljust(w[i]) for i in range(4)) + "  " + r[4])
 
 
+def uma_memory_summary():
+    """Return macOS unified memory & Wine RSS telemetry as a dict (GB values), or None on failure."""
+    try:
+        total_b = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True, check=True).stdout.strip())
+        vm = subprocess.run(["vm_stat"], capture_output=True, text=True, check=True).stdout
+        m_ps = re.search(r"page size of (\d+) bytes", vm)
+        page = int(m_ps.group(1)) if m_ps else 16384
+        def pages(label):
+            m = re.search(rf"{re.escape(label)}:\s+(\d+)\.", vm)
+            return int(m.group(1)) * page if m else 0
+        wired_b = pages("Pages wired down")
+        comp_b = pages("Pages occupied by compressor")
+        swap_out = subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=False).stdout
+        m_sw = re.search(r"used\s*=\s*([0-9.]+)([MGT])", swap_out)
+        swap_gb = 0.0
+        if m_sw:
+            v, u = float(m_sw.group(1)), m_sw.group(2)
+            swap_gb = v / 1024.0 if u == "M" else (v * 1024.0 if u == "T" else v)
+        wine_kb = 0
+        ps_out = subprocess.run(["ps", "-axo", "rss=,command="], capture_output=True, text=True, check=False).stdout
+        for line in ps_out.splitlines():
+            parts = line.strip().split(None, 1)
+            if len(parts) == 2 and parts[0].isdigit():
+                cmd = parts[1].lower()
+                if ".exe" in cmd or "wineserver" in cmd or "/runtimes/hub-" in cmd:
+                    wine_kb += int(parts[0])
+        gb = 1024.0 ** 3
+        return {
+            "total_gb": total_b / gb,
+            "wired_gb": wired_b / gb,
+            "compressed_gb": comp_b / gb,
+            "swap_gb": swap_gb,
+            "wine_rss_gb": wine_kb / (1024.0 * 1024.0),
+        }
+    except Exception:
+        return None
+
+
 def cmd_status(args):
     rt, up = running_runtime(), provider_running()
     print(f"runtime: {rt or 'none running'}   launchers: {', '.join(sorted(up)) or 'none'}")
@@ -1931,6 +2018,15 @@ def cmd_status(args):
         if g.installed:
             for pid, et, _cmd in game_procs(g)[:1]:
                 print(f"running: {g.name} (pid {pid}, {et})")
+    mem = uma_memory_summary()
+    if mem:
+        print(
+            f"memory:  total {mem['total_gb']:.1f} GB | wired {mem['wired_gb']:.1f} GB | "
+            f"compressed {mem['compressed_gb']:.1f} GB | swap {mem['swap_gb']:.1f} GB | "
+            f"wine RSS {mem['wine_rss_gb']:.2f} GB"
+        )
+        if mem["total_gb"] <= 18.0 and (mem["wired_gb"] > 9.5 or mem["swap_gb"] > 4.0):
+            print("warning: UMA memory pressure high on <=16 GB Mac; run 'hub trim <provider>' to reclaim launcher RAM")
 
 
 def cmd_start(args):
@@ -1967,6 +2063,9 @@ def cmd_stop(args):
 TRIM_PATTERNS = {
     "epic": r"EpicGamesLauncher\.exe|EpicWebHelper\.exe|EpicOnlineServices|EOSOverlayRenderer|EpicGamesUpdater\.exe",
     "rockstar": r"Rockstar Games\\Launcher\\Launcher\.exe|LauncherPatcher\.exe|RockstarErrorHandler\.exe|SocialClubHelper\.exe",
+    "steam": r"steamwebhelper\.exe",
+    "ea": r"EACefSubProcess\.exe|EAGEP\.exe|EADesktop\.exe",
+    "ubisoft": r"UplayWebCore\.exe|UbisoftExtension\.exe",
 }
 AUTO_TRIM_PROVIDERS = {"epic"}
 
@@ -2020,6 +2119,10 @@ def cmd_doctor(args):
     for rt in sorted(set(PROVIDER_RUNTIME.values())):
         for api, b in (("dxgi", "dxmt"), ("dxgi", "wined3d"), ("d3d9", "mtld3d")):
             chk(f"{rt}: {api}/{b} backend", backend_ok(rt, api, b))
+    if OMNISCALE_DYLIB.is_file():
+        print(f"[ok] OmniScale MFXSwitch runtime ({OMNISCALE_DYLIB.name})")
+    else:
+        print(f"[info] OmniScale MFXSwitch runtime not installed ({OMNISCALE_DYLIB})")
     rt = running_runtime()
     print(f"running runtime: {rt or 'none'}; launchers: {sorted(provider_running()) or 'none'}")
     sys.exit(0 if ok else 1)
@@ -2034,10 +2137,12 @@ def main():
         p.add_argument("--debug")
         p.add_argument("--dxgi", choices=["dxmt", "wined3d"])
         p.add_argument("--metalfx", nargs="?", const="1.40625", metavar="FACTOR")
+        p.add_argument("--upscaler", choices=["default", "metalfx", "fsr4-full", "fsr4-full-rg", "system"],
+                       help="D3DMetal upscaler override (OmniScale MFXSwitch FSR 4 or Apple MetalFX)")
     p = sub.add_parser("list"); p.add_argument("--all", action="store_true"); p.set_defaults(f=cmd_list)
     p = sub.add_parser("play"); p.add_argument("game"); common(p)
     p.add_argument("--mod", help="enable a registered mod stack (e.g. gtbikev for GTA V; omit for vanilla)")
-    p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true")
+    p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true"); p.add_argument("--trim", action="store_true", help="auto-trim store launcher helpers after game start to save UMA RAM")
     p.set_defaults(f=play)
     p = sub.add_parser("start"); p.add_argument("provider", choices=["steam", "ea", "ubisoft", "epic", "rockstar"]); common(p); p.set_defaults(f=cmd_start)
     sub.add_parser("status").set_defaults(f=cmd_status)

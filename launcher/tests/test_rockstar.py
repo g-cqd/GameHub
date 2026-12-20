@@ -138,6 +138,49 @@ class RockstarSignInTests(unittest.TestCase):
             self.assertFalse((base / "Default/GPUCache").exists())
             self.assertTrue((base / "Default/Cookies").is_file())
 
+    def test_ensure_rockstar_socialclub_config_self_heals(self):
+        with tempfile.TemporaryDirectory() as d:
+            sc = Path(d) / "drive_c/Program Files/Rockstar Games/Social Club"
+            sc.mkdir(parents=True)
+            old, hub.PREFIX = hub.PREFIX, Path(d)
+            try:
+                self.assertTrue(hub.ensure_rockstar_socialclub_config())
+                self.assertFalse(hub.ensure_rockstar_socialclub_config())
+                txt = (sc / "dxmt.conf").read_text()
+                self.assertIn("dxgi.customVendorId", txt)
+            finally:
+                hub.PREFIX = old
+
+    def test_upscaler_env_and_trim_patterns(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake_dylib = Path(d) / "libMFXSwitchRuntime.dylib"
+            fake_dylib.write_bytes(b"")
+            old_dylib = hub.OMNISCALE_DYLIB
+            hub.OMNISCALE_DYLIB = fake_dylib
+            try:
+                env = {}
+                hub.apply_upscaler_env(env, "fsr4-full-rg")
+                self.assertEqual(env["D3DM_ENABLE_METALFX"], "1")
+                self.assertEqual(env["MFXSWITCH_BUNDLED_DEFAULT"], "fsr.4.1.1.rg")
+                self.assertIn(str(fake_dylib), env["DYLD_INSERT_LIBRARIES"])
+                env2 = {}
+                hub.apply_upscaler_env(env2, "metalfx")
+                self.assertEqual(env2, {"D3DM_ENABLE_METALFX": "1"})
+            finally:
+                hub.OMNISCALE_DYLIB = old_dylib
+        for prov in ("epic", "rockstar", "steam", "ea", "ubisoft"):
+            self.assertIn(prov, hub.TRIM_PATTERNS)
+        import re
+        steam_pat = re.compile(hub.TRIM_PATTERNS["steam"])
+        self.assertTrue(steam_pat.search(r"C:\Steam\bin\cef\steamwebhelper.exe"))
+        self.assertFalse(steam_pat.search(r"E:\Library\Steam\steam.exe"))
+
+    def test_uma_memory_summary_returns_metrics(self):
+        mem = hub.uma_memory_summary()
+        self.assertIsNotNone(mem)
+        self.assertGreater(mem["total_gb"], 4.0)
+        self.assertGreaterEqual(mem["wired_gb"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

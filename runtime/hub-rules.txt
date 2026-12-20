@@ -7,11 +7,13 @@
 #                                           runtime capability (not passed to compatdb): gate_selector_fixup=true
 # Order: compatdb built-ins < this file < WINE_COMPATDB from the launcher (the launcher wins).
 
-# Chromium-based store clients: DXMT for Steam's webhelper, wined3d for the EA and Epic helpers
-name=steam-webhelper;exe=steamwebhelper.exe;dxgi=dxmt
-name=ea-cef;exe=EACefSubProcess.exe;dxgi=wined3d
+# Chromium-based store clients: DXMT for Steam's webhelper, wined3d for the EA and Epic helpers.
+# Collapse NetworkService and VideoCaptureService into the browser process (Playport 0111) to trim helper
+# process count and UMA RAM without touching WebGL/GPU paths.
+name=steam-webhelper;exe=steamwebhelper.exe;dxgi=dxmt;arguments=--enable-features=NetworkServiceInProcess2,RunVideoCaptureServiceInBrowserProcess
+name=ea-cef;exe=EACefSubProcess.exe;dxgi=wined3d;arguments=--enable-features=NetworkServiceInProcess2,RunVideoCaptureServiceInBrowserProcess
 name=ea-gep;exe=EAGEP.exe;dxgi=wined3d
-name=epic-cef;exe=EpicWebHelper.exe;dxgi=wined3d
+name=epic-cef;exe=EpicWebHelper.exe;dxgi=wined3d;arguments=--enable-features=NetworkServiceInProcess2,RunVideoCaptureServiceInBrowserProcess
 # Ubisoft Connect: CEF's GPU process would draw into upc.exe's window from another process, and DXMT has no
 # cross-process swapchain (white window); keep the GPU work inside upc.exe (the CW HACK 25737 libcef patch makes
 # CEF read its command line). With the 2026-10-30 DXMT (hub-2) its in-process GPU drawing glitched, so CEF renders in

@@ -13,7 +13,7 @@ All four in-house forks were backed up (`backup/pre-rebase-20261220`), rebased o
 
 | Component | Repo | Upstream Base | Updated Local HEAD | Notable Changes |
 | :--- | :--- | :--- | :--- | :--- |
-| **Wine** | `/Users/gc/Developer/wine` | `athei/arm64-patched` (**Wine 12.0-rc2**) | `db9b1d470de` (`main`) | Rebased all 33 GameHub fixes (`hubrules`, D3DMetal/GFXT 24-entry `macdrv_functions` + `macos_shared_gs`, OpenGL D3D10.1 CW HACK 23019, Rosetta `rewind_syscall_return`, font cache, F13–F20 mouse buttons, WineKit) onto Wine 12.0-rc2; added `vodka-macos` bounded `ntdll` `spin_lock` backoff (`aaa2d87fe76`), `WINE_COMPUTERNAME` override in `wineboot` (`052c56b8515`), and Wine 12 `macdrv_send_mouse_input` adaptation (`db9b1d470de`). |
+| **Wine** | `/Users/gc/Developer/wine` | `athei/arm64-patched` (**Wine 12.0-rc2**) | `3e60cf98119` (`main`) | Rebased all 33 GameHub fixes (`hubrules`, D3DMetal/GFXT 24-entry `macdrv_functions` + `macos_shared_gs`, OpenGL D3D10.1 CW HACK 23019, Rosetta `rewind_syscall_return`, font cache, F13–F20 mouse buttons, WineKit) onto Wine 12.0-rc2; added `vodka-macos` bounded `ntdll` `spin_lock` backoff (`aaa2d87fe76`), `WINE_COMPUTERNAME` override (`052c56b8515`), Wine 12 `macdrv_send_mouse_input` (`db9b1d470de`), Highball `0015` CoreAudio half-period I/O buffer (`6592396528b`), Highball `0018` macOS `phys_footprint` commit charge (`8adc7fc00c5`), Highball `0034` dual-stack IPv4-on-IPv6 socket options (`2d8b16d360d`), and macOS versioned `/zoneinfo/` auto-resolution (`3e60cf98119`). |
 | **DXMT** | `/Users/gc/Developer/dxmt` | `upstream/main` (**v0.81**, `f9bff57`) | `afd2afd` (`main`) | Rebased `airconv` GS mesh varying fix onto DXMT v0.81; rebuilt `x64`, `x32`, `winemetal.so`, and `d3d12.dll`. |
 | **mtld3d** | `/Users/gc/Developer/mtld3d` | `upstream/main` (**v0.19.1**, `19efe9ce`) | `daf8f332` (`main`) | Rebased 12 GameHub commits, adapted `FarCry2` `AppProfile` to v0.19 `identities` pin API (`4b817c98`), added `d3d8` to `windows-x64`/`windows-x86` targets (`daf8f332`); rebuilt production `windows-x86`, `windows-x64`, `unix-x64`. |
 | **x87sidecar** | `/Users/gc/Developer/x87sidecar` | `upstream/master` | `a4c4f86` (`main`) | Already at latest upstream commit & binary. |
@@ -97,11 +97,13 @@ Saved identically to both the live prefix and `launcher/settings/RDR2/system.xml
 
 ## 4. Phase 2 Research & Ecosystem Notes (GTA VI / LARP / Series S / iPhone 18 Pro Max)
 
-1. **Technologies adopted into `hub-5` from GTA VI / Apple Silicon projects:**
+1. **Technologies adopted into `hub-5` & `launcher/hub` from GTA VI / Apple Silicon projects:**
    - `vodka-macos` bounded `ntdll` `spin_lock` backoff (`aaa2d87fe76`) — prevents Rosetta thread starvation on contended Wine address queues.
-   - `playportdev/playport` decision `0125` — manual `./launcher/hub trim rockstar` to free ~900 MB of Rockstar Launcher/CEF RAM once in-world.
-   - `WinMac` / `BareMetalVI` UMA findings — keep `asyncComputeEnabled=false` (single `MTLCommandQueue`) and `CS_VALID=1` ad-hoc signatures.
-   - Optional future A/B test: **OmniScale (`mfxswitch/omniscale` v5.1.2)** provides FSR 4.1.2 INT8 Lite and experimental ANR 2× Frame Generation via MFXSwitch if upscaling is ever desired later.
+   - `highball-engine` patches `0015` (CoreAudio 48 kHz half-period I/O buffer), `0018` (real `phys_footprint` commit charge), `0034` (macOS dual-stack IPv4-on-IPv6 UDP options), plus native macOS `/zoneinfo/` auto-resolution (`3e60cf98119`).
+   - `playportdev/playport` decisions `0111` & `0125` — Playport CEF process-slimming (`NetworkServiceInProcess2,RunVideoCaptureServiceInBrowserProcess`) for Steam/EA/Epic web helpers in `runtime/hub-rules.txt`, plus multi-launcher post-launch trimming (`hub trim {epic,rockstar,steam,ea,ubisoft}` and `hub play --trim`).
+   - `mfxswitch/omniscale` (`v5.1.3` bundled runtime installed at `/Volumes/ExT2/GameHub/Tools/OmniScale/MFXSwitchRuntimeBundled`) — wired via `hub play --upscaler {default,metalfx,fsr4-full,fsr4-full-rg,system}` for drop-in FSR 4.1.1 INT8 / MetalFX switching on D3DMetal games.
+   - `WinMac` / `BareMetalVI` UMA hygiene — live macOS UMA memory telemetry (`total / wired / compressed / swap / wine RSS` + <=16 GB pressure warning) in `hub status`, `asyncComputeEnabled=false` (single `MTLCommandQueue`), `CS_VALID=1` ad-hoc signatures, and automatic Rockstar `dxmt.conf` self-healing before launch.
+   - **Next medium-term R&D (`hub-6`):** CrossArch / ARM64EC Wine (native ARM64 `wineserver`/`ntdll`/`winemac.drv` + x86_64 PE via `athei/wine` `--enable-archs=arm64ec,i386,x86_64`), D3DMetal 4.0b4+ `WineEventCallbacks2_0` (via `metalsharp/MetalSharp-Wine` `0357`), and tracking `3Shain/dxmt` `feat/d3d12-11` for open-source DX12→Metal.
 2. **LARP-based macOS projects (as of Dec 2026):**
    - Pure Wine + D3DMetal forks: `mathiash98/vodka-macos` (68.1), `DevisArjun/vodka-macos` (explicit `<= 18 GiB` RAM-aware profile), `zzoko/larp-macos` (requires M3+ / 24 GB+).
    - Hybrid Direct-Metal forks (bypassing D3DMetal): `sahib453/WinMac` (71.0, `WINMAC_SET=16gb` + FSR 4 Lite), `srt54558/macbox-gdk` (70.5, fixes `mprotect` write-fault storms).
