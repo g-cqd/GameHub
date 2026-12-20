@@ -71,6 +71,14 @@ class RockstarSignInTests(unittest.TestCase):
         '[2026-12-06 02:57:30.207] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetState: WaitForWindow -> Active\n'
     )
 
+    READY_LOG_111 = (
+        '[2026-12-20 02:51:08.224] [DISPLAY] [Main ] [ui_window_controller] UiWindowController SetContext: Invalid -> Auth\n'
+        '[2026-12-20 02:51:15.583] [DISPLAY] [Main ] [ui_window_controller] UiWindowController SetContext: Auth -> MainWindow\n'
+        '[2026-12-20 02:51:15.583] [DISPLAY] [Main ] [ui_window_controller] UiWindowController SetState: Active -> WaitForBrowser\n'
+        '[2026-12-20 02:51:15.690] [DISPLAY] [Main ] [rline_presence] Gamer:"x"[handle=SC 1] SIGNED ONLINE\n'
+        '[2026-12-20 02:51:15.701] [DISPLAY] [Main ] [ui_window_controller] UiWindowController SetState: WaitForWindow -> Active\n'
+    )
+
     STUCK_LOG = (
         '[2026-12-06 02:43:33.584] [DISPLAY] [Main ] [ui_window_controller] UiWindowController::SetContext: Auth -> MainWindow\n'
         '[2026-12-06 02:43:33.660] [DISPLAY] [Main ] [rline_presence] Gamer:"x"[handle=SC 1] SIGNED ONLINE\n'
@@ -87,6 +95,7 @@ class RockstarSignInTests(unittest.TestCase):
 
     def test_ui_active_requires_signed_online_and_active_main_window(self):
         self.assertTrue(hub.rockstar_ui_active(self.READY_LOG, "2026-12-06 02:57:20"))
+        self.assertTrue(hub.rockstar_ui_active(self.READY_LOG_111, "2026-12-20 02:51:00"))
         self.assertFalse(hub.rockstar_ui_active(self.LOG, "2026-11-14 22:32:30"))
         self.assertFalse(hub.rockstar_ui_active(self.STUCK_LOG, "2026-12-06 02:43:20"))
         self.assertFalse(hub.rockstar_ui_active(self.READY_LOG, "2026-12-06 03:00:00"))
@@ -108,7 +117,7 @@ class RockstarSignInTests(unittest.TestCase):
         self.assertIn('<refreshRateNumerator value="120000"', out)
         self.assertEqual(hub.GAME_RETINA_MODE["Red Dead Redemption 2"], "n")
         self.assertEqual(hub.GAME_DISPLAY_ADAPTERS["Red Dead Redemption 2"][0], "rdr2")
-        self.assertFalse(hub.GAME_DISPLAY_ADAPTERS["Red Dead Redemption 2"][2])
+        self.assertTrue(hub.GAME_DISPLAY_ADAPTERS["Red Dead Redemption 2"][2])
         if hasattr(hub, "cap_render_size"):
             self.assertEqual(hub.cap_render_size("Red Dead Redemption 2", 3840, 2160), (2560, 1440))
 
