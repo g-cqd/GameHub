@@ -35,8 +35,8 @@ STEAM = ROOT / "Library/Steam"
 UBISOFT = ROOT / "Library/Ubisoft"
 EA_GAMES = ROOT / "EA Games"
 
-# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-4 (Wine 11.23 + restored fixes + mtld3d 0.16.0 production).
-PROVIDER_RUNTIME = {"steam": "hub-4", "ea": "hub-4", "ubisoft": "hub-4", "direct": "hub-4", "epic": "hub-4", "rockstar": "hub-4"}
+# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-5 (Wine 12.0-rc2 + DXMT v0.81 + mtld3d v0.19.1 + x87sidecar + D3DMetal 4.0b2).
+PROVIDER_RUNTIME = {"steam": "hub-5", "ea": "hub-5", "ubisoft": "hub-5", "direct": "hub-5", "epic": "hub-5", "rockstar": "hub-5"}
 
 # Knowledge about specific games. status: verified (seen working), unverified (never confirmed), blocked (needs anti-cheat that is not bypassed).
 EA_KNOWN = {
@@ -59,7 +59,7 @@ ROCKSTAR_GAMES = {
         exe="RDR2.exe",
         app="rdr2",
         status="verified",
-        note="hub-4 + D3DMetal 4.0b2 (-dx12, MetalFX ready); DualShock 4 via Hidraw=1; RetinaMode=n for 2560x1440 Direct fullscreen",
+        note="hub-5 (Wine 12.0-rc2) + D3DMetal 4.0b2 (-dx12, MetalFX ready); DualShock 4 via Hidraw=1; RetinaMode=n for Direct fullscreen",
     ),
 }
 # Game processes that get DXMT settings of their own as env= fields of a compat rule: DXMT's info log in Hub/Logs/dxmt-<folder>/,
@@ -169,7 +169,7 @@ GAME_DISPLAY_ADAPTERS = {
     "Need for Speed (2015)": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "Need for Speed": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "GTAV": ("gtav", "drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml", True),
-    "Red Dead Redemption 2": ("rdr2", "drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", False),
+    "Red Dead Redemption 2": ("rdr2", "drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", True),
     "Command & Conquer: Generals": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Data/Options.ini", False),
     "Command & Conquer Generals Zero Hour": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Zero Hour Data/Options.ini", False),
     "Act of Aggression": ("aoa", "drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", False),
@@ -807,9 +807,20 @@ def session_env(rt, provider, opts):
     fx = metalfx_factor(opts.metalfx) if opts.metalfx else None
     scoped = provider in SCOPED_FX
     ext = rtp / "lib/external"
+    tz = os.environ.get("TZ")
+    if not tz:
+        try:
+            lt = os.path.realpath("/etc/localtime")
+            if "/zoneinfo/" in lt:
+                tz = lt.split("/zoneinfo/", 1)[1]
+        except OSError:
+            tz = None
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "USER": "crossover", "HOME": str(HOME), "TMPDIR": str(TEMP),
            "WINEPREFIX": str(PREFIX), "WINEMSYNC": os.environ.get("HUB_WINEMSYNC", "1"), "WINEDEBUG": opts.debug or "-all",
+           "WINE_COMPUTERNAME": os.environ.get("HUB_COMPUTERNAME", "MBP23"),
            "WINEDLLOVERRIDES": "mscoree,mshtml=d;winemenubuilder.exe=d", "WINE_COMPATDB": compat_db(rt, opts.dxgi or "dxmt", game_env(provider, fx))}
+    if tz:
+        env["TZ"] = tz
     if ext.is_dir():
         env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{ext}:{ext}/media:{ext}/vulkan"
         env["VK_ICD_FILENAMES"] = f"{ext}/vulkan/MoltenVK_icd.json"
@@ -916,10 +927,10 @@ def rockstar_ui_active(text, since):
             continue
         if "SIGNED ONLINE" in line:
             online = True
-        if "UiWindowController::SetContext: Auth -> MainWindow" in line:
+        if "UiWindowController::SetContext: Auth -> MainWindow" in line or "UiWindowController SetContext: Auth -> MainWindow" in line:
             in_main = True
             active = False
-        elif in_main and "UiWindowController::SetState:" in line:
+        elif in_main and ("UiWindowController::SetState:" in line or "UiWindowController SetState:" in line):
             if line.rstrip().endswith("-> Active"):
                 active = True
             else:
@@ -1620,7 +1631,7 @@ def play(args):
         if g.name in GAME_DISPLAY_ADAPTERS:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch_display", g.name], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if provider in TRIM_PATTERNS and not args.keep_launcher:   # free the launcher's memory once the game has had time to start up
+        if provider in AUTO_TRIM_PROVIDERS and not args.keep_launcher:   # free the launcher's memory once the game has had time to start up
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_trim_later", provider, str(TRIM_DELAY)], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print(f"the {provider} launcher will be stopped in {TRIM_DELAY} s to free memory (--keep-launcher to prevent)")
@@ -1953,7 +1964,11 @@ def cmd_stop(args):
 
 # Processes of a store launcher that a running game does not need: closing them returns their memory (the Epic stack held
 # about 5 GB, mostly compressed, while GTA V ran, and the Mac swapped 50-400 MB/s)
-TRIM_PATTERNS = {"epic": r"EpicGamesLauncher\.exe|EpicWebHelper\.exe|EpicOnlineServices|EOSOverlayRenderer|EpicGamesUpdater\.exe"}
+TRIM_PATTERNS = {
+    "epic": r"EpicGamesLauncher\.exe|EpicWebHelper\.exe|EpicOnlineServices|EOSOverlayRenderer|EpicGamesUpdater\.exe",
+    "rockstar": r"Rockstar Games\\Launcher\\Launcher\.exe|LauncherPatcher\.exe|RockstarErrorHandler\.exe|SocialClubHelper\.exe",
+}
+AUTO_TRIM_PROVIDERS = {"epic"}
 
 
 def cmd_trim(args):

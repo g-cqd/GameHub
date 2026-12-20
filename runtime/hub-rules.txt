@@ -23,6 +23,10 @@ name=hub-upc;exe=upc.exe;arguments=--in-process-gpu --disable-gpu
 # went on when another game started. Keep the overlay out of the game.
 name=watchdogs-no-overlay;exe=Watch_Dogs.exe;company=Ubisoft Entertainment;dll_overrides=overlay64=d
 
+# Rockstar's Social Club CEF helper: enable cross-process swapchain on DXMT and spoof a standard Windows GPU
+# via dxmt.conf so Castle.io/reCAPTCHA Enterprise on signin.rockstargames.com doesn't reject with #1.000.7.
+name=rockstar-social-club-ui;exe=SocialClubHelper.exe;dxgi=dxmt;env=DXMT_ALLOW_CROSS_PROCESS_SWAPCHAIN=1;env=DXMT_CONFIG_FILE=C:\Program Files\Rockstar Games\Social Club\dxmt.conf
+
 # Rockstar Games Launcher: it needs a D3D10.1 device, which DXMT lacks (black window). compatdb's built-in rule gives
 # it wined3d, but wined3d's Vulkan renderer offers no D3D11 feature level on MoltenVK and the launcher exits with code 1
 # ("Unable to launch game"). wined3d on OpenGL provides the device.
@@ -53,3 +57,6 @@ when exe=WRC10.exe => hub_dll_dir=dxgi/d3dmetal
 # D3DM_ENABLE_METALFX=1 exposes Apple MetalFX temporal upscaling through D3DMetal's nvngx/DLSS path.
 when exe=RDR2.exe => hub_dll_dir=dxgi/d3dmetal
 name=rdr2-dx12;exe=RDR2.exe;arguments=-dx12;env=D3DM_ENABLE_METALFX=1
+
+# GTA IV Complete Edition (32-bit D3D9)
+name=gta-iv;exe=GTAIV.exe;d3d9=mtld3d

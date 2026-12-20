@@ -8,7 +8,7 @@
     <shadowQuality>kSettingLevel_Medium</shadowQuality>
     <farShadowQuality>kSettingLevel_Medium</farShadowQuality>
     <reflectionQuality>kSettingLevel_Low</reflectionQuality>
-    <mirrorQuality>kSettingLevel_Medium</mirrorQuality>
+    <mirrorQuality>kSettingLevel_High</mirrorQuality>
     <ssao>kSettingLevel_Medium</ssao>
     <textureQuality>kSettingLevel_Ultra</textureQuality>
     <particleQuality>kSettingLevel_High</particleQuality>
@@ -19,9 +19,9 @@
     <anisotropicFiltering value="4" />
     <dlssIndex value="0" />
     <dlssQuality value="5" />
-    <dlssSharpen value="0.500000" />
+    <dlssSharpen value="0.000000" />
     <fsr2Index value="0" />
-    <fsr2Sharpen value="0.500000" />
+    <fsr2Sharpen value="0.000000" />
     <taa>kSettingLevel_Medium</taa>
     <fxaaEnabled value="false" />
     <msaa value="0" />
@@ -44,11 +44,11 @@
     <motionBlurLimit value="16.000000" />
     <particleLightingQuality>kSettingLevel_Medium</particleLightingQuality>
     <waterReflectionSSR value="true" />
-    <waterRefractionQuality>kSettingLevel_Low</waterRefractionQuality>
+    <waterRefractionQuality>kSettingLevel_Medium</waterRefractionQuality>
     <waterReflectionQuality>kSettingLevel_Low</waterReflectionQuality>
     <waterSimulationQuality value="1" />
     <waterLightingQuality>kSettingLevel_Medium</waterLightingQuality>
-    <furDisplayQuality>kSettingLevel_Medium</furDisplayQuality>
+    <furDisplayQuality>kSettingLevel_High</furDisplayQuality>
     <maxTexUpgradesPerFrame value="5" />
     <shadowGrassShadows>kSettingLevel_Medium</shadowGrassShadows>
     <shadowParticleShadows value="true" />
@@ -63,7 +63,7 @@
     <volumetricsRaymarchResolutionUnclamped value="false" />
     <terrainShadowQuality>kSettingLevel_Medium</terrainShadowQuality>
     <damageModelsDisabled value="false" />
-    <decalQuality>kSettingLevel_High</decalQuality>
+    <decalQuality>kSettingLevel_Ultra</decalQuality>
     <ssaoFullScreenEnabled value="false" />
     <ssaoType value="0" />
     <ssdoSampleCount value="4" />
@@ -76,11 +76,11 @@
     <probeRelightEveryFrame value="false" />
     <scalingMode>kSettingScale_Mode1o1</scalingMode>
     <reflectionMSAA value="0" />
-    <lodScale value="0.750000" />
-    <grassLod value="1.000000" />
+    <lodScale value="0.800000" />
+    <grassLod value="0.500000" />
     <pedLodBias value="0.000000" />
     <vehicleLodBias value="0.000000" />
-    <sharpenIntensity value="0.000000" />
+    <sharpenIntensity value="0.350000" />
     <treeQuality>kSettingLevel_Medium</treeQuality>
     <deepsurfaceQuality>kSettingLevel_High</deepsurfaceQuality>
     <treeTessellationEnabled value="false" />
@@ -94,12 +94,12 @@
     <resolutionIndexWindowed value="23" />
     <screenWidthWindowed value="2560" />
     <screenHeightWindowed value="1440" />
-    <refreshRateIndex value="0" />
-    <refreshRateNumerator value="60000" />
+    <refreshRateIndex value="1" />
+    <refreshRateNumerator value="120000" />
     <refreshRateDenominator value="1000" />
     <windowed value="2" />
     <vSync value="1" />
-    <tripleBuffered value="false" />
+    <tripleBuffered value="true" />
     <ReflexSettings>kSettingReflex_Off</ReflexSettings>
     <pauseOnFocusLoss value="false" />
     <constrainMousePointer value="false" />
