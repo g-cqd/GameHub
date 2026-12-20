@@ -181,6 +181,30 @@ class RockstarSignInTests(unittest.TestCase):
         self.assertGreater(mem["total_gb"], 4.0)
         self.assertGreaterEqual(mem["wired_gb"], 0.0)
 
+    def test_discover_skips_social_club_and_finds_gtaiv(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            rg = root / "Prefix/drive_c/Program Files/Rockstar Games"
+            (rg / "Launcher").mkdir(parents=True)
+            (rg / "Social Club").mkdir(parents=True)
+            (rg / "Red Dead Redemption 2").mkdir(parents=True)
+            (rg / "Red Dead Redemption 2/RDR2.exe").write_bytes(b"")
+            gta4 = root / "Library/GTAIV/app/GTA-IV"
+            gta4.mkdir(parents=True)
+            (gta4 / "GTAIV.exe").write_bytes(b"")
+            old_root, old_prefix, old_ubi = hub.ROOT, hub.PREFIX, hub.UBISOFT
+            hub.ROOT, hub.PREFIX, hub.UBISOFT = root, root / "Prefix", root / "Library/Ubisoft"
+            try:
+                r_games = hub.discover_rockstar()
+                o_games = hub.discover_other()
+            finally:
+                hub.ROOT, hub.PREFIX, hub.UBISOFT = old_root, old_prefix, old_ubi
+            self.assertEqual([g.name for g in r_games], ["Red Dead Redemption 2"])
+            self.assertEqual([g.name for g in o_games], ["Grand Theft Auto IV"])
+            self.assertEqual(o_games[0].provider, "direct")
+            self.assertEqual(o_games[0].extra.get("user"), "Player")
+            self.assertTrue(o_games[0].installed)
+
 
 if __name__ == "__main__":
     unittest.main()

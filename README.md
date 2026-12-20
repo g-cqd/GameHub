@@ -12,15 +12,31 @@ external inputs and are not in this repository. Game data and the runtime live o
 
 ```sh
 launcher/hub list                       # discovered games, their launcher, and whether each is known to work
-launcher/hub play <game>                # e.g. aoa, bf3, nfs, gtav, rdr2: starts the launcher, then the game
+launcher/hub play <game>                # e.g. aoa, bf3, gtaiv, gtav, rdr2: starts the launcher, then the game
 launcher/hub quickstart gtav            # GTA V vanilla (bypasses ScriptHookV / GTBikeV cleanly)
 launcher/hub quickstart gtav-bike       # GTA V + GTBikeV smart-trainer mod (enables native dinput8 + BLE bridge)
 launcher/hub start steam|ea|ubisoft|epic|rockstar
-launcher/hub status | stop | doctor
+launcher/hub status | stop | doctor | trim <provider>
 launcher/hub play <game> --metalfx 1.5  # DXMT MetalFX spatial upscaling (factor above 1.0, at most 2.0)
+launcher/hub play rdr2 --upscaler fsr4-full-rg --trim   # OmniScale FSR 4 + auto-trim launcher RAM
+scripts/build_hub5.sh [wine|dxmt|mtld3d|rules|all]      # rebuild/update hub-5 in-place from gamehub-stack/
 ```
 
-See [`launcher/README.md`](launcher/README.md) for the layout of the volume, the options and why each fix is there.
+See [`launcher/README.md`](launcher/README.md) for the layout of the volume, the options and why each fix is there, and
+[`docs/hub/rdr2-hub5.md`](docs/hub/rdr2-hub5.md) for the `hub-5` architecture (Wine 12.0-rc2 + DXMT v0.81 + mtld3d v0.19.1 + D3DMetal 4.0b2).
+
+## Ecosystem layout (`g-cqd`)
+
+| Path | What it is |
+|---|---|
+| `~/Developer/g-cqd/GameHub` | This repo: `launcher/hub`, `runtime/hub-rules.txt`, `scripts/build_hub5.sh`, `winekit/`, `apps/bundler/`, `tools/`, `docs/` |
+| `~/Developer/g-cqd/gamehub-stack/wine` | `g-cqd/wine` — Wine 12.0-rc2 fork (D3DMetal/GFXT, `hubrules`, Rosetta & Highball macOS patches) |
+| `~/Developer/g-cqd/gamehub-stack/dxmt` | `g-cqd/dxmt` — DXMT v0.81 fork (D3D10/11/12 → Metal) |
+| `~/Developer/g-cqd/gamehub-stack/mtld3d` | `g-cqd/mtld3d` — mtld3d v0.19.1 fork (D3D8/9 → Metal) |
+| `~/Developer/g-cqd/gamehub-stack/x87sidecar` | `g-cqd/x87sidecar` — x87 AArch64 JIT sidecar for 32-bit games under Rosetta |
+| `~/Developer/g-cqd/gamehub-stack/rosetta3` | `g-cqd/rosetta3` — clean-room x86/x86-64 → AArch64 translator research |
+| `~/Developer/g-cqd/GTBikeVSwift` | Native Swift GTBikeV smart-trainer daemon & shim |
+| `/Volumes/ExT2/GameHub` | External volume (`HUB_ROOT`): `Runtimes/hub-5`, `Prefix`, `Library/`, `EA Games/`, `Tools/OmniScale`, `build/`, `sdk/`, `toolchains/` |
 
 ## Layout
 

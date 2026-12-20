@@ -52,6 +52,15 @@ OTHER_KNOWN = {  # standalone installs under Library/Ubisoft/games and Library/E
     "WATCH_DOGS2": dict(exe="bin/WatchDogs2.exe", status="unverified", note="ships EasyAntiCheat"),
     "GTAV": dict(exe="PlayGTAV.exe", status="verified", note="starts via the Epic launcher and Rockstar Launcher; args.txt carries -nobattleye -noBE; GTBikeV: tools/gtbikev-mac"),
 }
+DIRECT_KNOWN = {  # direct-launch standalone installs under Library/<folder>
+    "GTAIV": dict(
+        name="Grand Theft Auto IV",
+        exe="app/GTA-IV/GTAIV.exe",
+        user="Player",
+        status="verified",
+        note="hub-5 + mtld3d (32-bit D3D9); XInput pad (Hidraw=0); saves under USER=Player",
+    ),
+}
 ROCKSTAR_GAMES = {
     # Installed under the Rockstar Games launcher (hub start rockstar); the launcher is the single entry point.
     # app is the title id Rockstar's command line expects (launcher logs show `-minmodeApp=rdr2`).
@@ -88,6 +97,7 @@ ALIASES = {
     "nfs": "Need for Speed", "nfs2015": "Need for Speed", "c3": "Crysis 3", "f124": "F1 24",
     "rdr2": "Red Dead Redemption 2", "reddead": "Red Dead Redemption 2",
     "gtav": "GTAV", "gta5": "GTAV",
+    "gtaiv": "Grand Theft Auto IV", "gta4": "Grand Theft Auto IV",
     "c2r": "2096600", "crysis2": "2096600", "c2": "2096600",
     "fc2": "Far Cry 2", "fc3": "Far Cry 3", "acu": "Assassin's Creed Unity", "wd2": "WATCH_DOGS2",
 }
@@ -628,6 +638,13 @@ def discover_other():
                     exe = d / k["exe"] if "exe" in k else None
                     games.append(Game(d.name, prov, "-", d, bool(exe and exe.exists()), k.get("status", "unverified"),
                                       k.get("note", "" if exe else "main exe unknown"), exe=exe))
+    lib = ROOT / "Library"
+    for folder, k in sorted(DIRECT_KNOWN.items()):
+        d = lib / folder
+        if d.is_dir():
+            exe = d / k["exe"]
+            games.append(Game(k.get("name", folder), "direct", "-", d, exe.exists(), k.get("status", "unverified"),
+                              k.get("note", ""), exe=exe, user=k.get("user")))
     return games
 
 
@@ -637,8 +654,8 @@ def discover_rockstar():
     if not base.is_dir():
         return games
     for d in sorted(base.iterdir()) if base.is_dir() else []:
-        if str(d).lower().endswith("launcher"):
-            continue   # the launcher itself is started with `hub start rockstar`, not played as a game
+        if not d.is_dir() or d.name.lower() in ("launcher", "social club"):
+            continue   # launcher & Social Club runtime are not playable games
         k = ROCKSTAR_GAMES.get(d.name, {})
         exe = d / k.get("exe") if "exe" in k else None
         games.append(Game(k.get("name", d.name), "rockstar", "-", d, bool(exe and exe.exists()),
@@ -1629,6 +1646,10 @@ def play(args):
         spawn(rt, env, [unix_to_win(rockstar_client()), f"-minmodeApp={app}"], plog)
     else:
         exe = g.extra.get("exe")
+        if g.extra.get("user"):
+            env = dict(env, USER=g.extra["user"])
+        set_pad_mode(rt, env, provider)
+        record_session(rt, provider, args)
         spawn(rt, env, [unix_to_win(exe)], plog, cwd=exe.parent)
     print(f"launching {g.name} via {provider} (log {plog})")
     if args.no_wait:

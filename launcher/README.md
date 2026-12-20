@@ -5,12 +5,13 @@ Background, decisions and troubleshooting: `docs/hub/steam-light-aoa.md`.
 
 | What | Where |
 |---|---|
-| Wine runtime (fork Wine + mtld3d + DXMT + x87sidecar + GStreamer/FFmpeg + MoltenVK) | `$HUB_ROOT/Runtimes/hub-2` |
-| General prefix | `$HUB_ROOT/Prefix` (`E:` = `$HUB_ROOT`, user `crossover`) |
-| Steam client (the only one: current 64-bit client, updates itself; the old 32-bit client is in `Library/Steam-legacy`) and the one Steam library | `$HUB_ROOT/Library/Steam` = `E:\Library\Steam` (also `Z:\Volumes\ExT2\Steam` through the ext2 root symlink) |
-| Games | `E:\Library\Steam\steamapps\common`: AoA 318020, Generals 2229870, C&C Zero Hour 2732960, Rise of Nations 287450, Watch_Dogs 243470, "Zero Hour" (Unity) 1359090, plus folders Steam does not know yet (HITMAN 3, Wolfenstein II, Crysis Remastered, Halo MCC; see docs) |
+| Wine runtime (`hub-5`: Wine 12.0-rc2 + mtld3d v0.19.1 + DXMT v0.81 + D3DMetal 4.0b2 + x87sidecar + GStreamer/FFmpeg + MoltenVK) | `$HUB_ROOT/Runtimes/hub-5` |
+| General prefix | `$HUB_ROOT/Prefix` (`E:` = `$HUB_ROOT`, user `crossover`, GTA IV uses `Player`) |
+| Steam client & library | `$HUB_ROOT/Library/Steam` = `E:\Library\Steam` |
+| Games | Steam (`Act of Aggression`, `Generals`, `Zero Hour`), EA (`$HUB_ROOT/EA Games/Battlefield 3`), Epic (`$HUB_ROOT/Library/Epic/GTAV`), Rockstar (`Prefix/drive_c/Program Files/Rockstar Games/Red Dead Redemption 2`), Direct (`$HUB_ROOT/Library/GTAIV`) |
+| OmniScale MFXSwitch runtime (optional FSR 4 upscaler) | `$HUB_ROOT/Tools/OmniScale/MFXSwitchRuntimeBundled` |
 | Logs / session state | `$HUB_ROOT/Hub/Logs`, `$HUB_ROOT/Hub/State` |
-| Known-good game settings (versioned) | `settings/` in this directory |
+| Known-good game & launcher settings (versioned) | `settings/` in this directory (`RDR2/system.xml`, `Rockstar/dxmt.conf`, `ActOfAggression/Option.ini`) |
 
 ## Command
 `launcher/hub` is the only script. It discovers installed games (Steam manifests, EA registrations, Ubisoft and Epic folders), picks the
@@ -22,10 +23,10 @@ runtime and launcher each needs, starts it, and starts the game.
   - `hub quickstart gtav` (or `hub play gtav`): launches **GTA V vanilla**, switching `GTA5.exe` `dinput8=builtin` so ScriptHookV / SHVDN / GTBikeV are bypassed without moving any files on disk.
   - `hub quickstart gtav-bike` (aliases `gtbikev`, `gtabike`, `gta5-bike`; or `hub play gtav --mod gtbikev`): verifies the GTBikeV mod stack (ScriptHookV, SHVDN, GTBikeV, rebuilt `BLE_Receiver.dll`, ANT stub, `GTA5.exe.config`), sets `GTA5.exe` `dinput8=native,builtin`, starts the CoreBluetooth BLE bridge, and launches GTA V (`--check` verifies without launching).
 - Rockstar: `hub start rockstar` starts the Rockstar Games Launcher, `hub play rdr2` asks it to start the game. A Rockstar session presents DualShock 4 and DualSense pads as their own HID device instead of the XInput mapping the other launchers get; see `docs/hub/rdr2-dualshock.md`.
-- Options: `--restart`, `--runtime NAME`, `--metalfx [FACTOR]`, `--dxgi wined3d`, `--debug SPEC`, `--no-wait`, `--force`.
-- `hub trim epic` stops the Epic launcher and its web helpers and overlay while a game started through it runs. They held about 5 GB, mostly compressed, and the Mac swapped 50-400 MB/s while GTA V played. Whether every game survives it is untested; GTA V is being tested.
+- Options: `--restart`, `--runtime NAME`, `--metalfx [FACTOR]`, `--upscaler default|metalfx|fsr4-full|fsr4-full-rg|system`, `--dxgi wined3d`, `--debug SPEC`, `--no-wait`, `--force`, `--trim`, `--keep-launcher`.
+- `hub trim epic|rockstar|steam|ea|ubisoft` stops unnecessary store launcher/CEF helper processes while a game keeps running (reclaiming 0.8–5 GB RAM on 16 GB Macs). `hub status` prints live macOS UMA memory pressure (`total | wired | compressed | swap | wine RSS`).
 - `--metalfx` turns on DXMT's MetalFX spatial upscaler (factor above 1.0, at most 2.0; the game's output is its resolution times the factor). It applies to the whole session, except for Epic, where it is scoped to `GTA5.exe` so the launcher itself keeps its normal swapchain.
-- All launchers (Steam, EA, Ubisoft, Epic) run on the unified `hub-2` runtime. Switching launchers cleanly stops the other one (refused while a game runs, unless `--restart`).
+- All launchers (Steam, EA, Ubisoft, Epic, Rockstar, Direct) run on the unified `hub-5` runtime. Switching launchers cleanly stops the other one (refused while a game runs, unless `--restart`).
 
 ## What makes it work (do not remove)
 1. Steam overlay files are moved to `_overlay-disabled` (the overlay crashes AoA right after its intro). `hub start steam` re-applies this at every start; a client update puts them back while Steam runs (see `development/roadmap/0005-steam-overlay-stays-off-after-client-updates.md`).

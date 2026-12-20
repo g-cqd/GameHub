@@ -12,7 +12,7 @@ S=${WINE_SDK_OURS:-/Volumes/ExT2/GameHub/sdk/wine-12.0}
 DX=${DXMT_BUILD:-/Volumes/ExT2/GameHub/build/dxmt}
 X87=${X87_BIN:-/Volumes/ExT2/GameHub/build/x87sidecar/bin/x87sidecar}
 OLD=${OLD_RT:-/Volumes/ExT2/GameHub/Runtimes/hub-5}
-ENT=${ENT:-/Users/gc/Developer/wine/wine-entitlements.plist}
+ENT=${ENT:-/Users/gc/Developer/g-cqd/gamehub-stack/wine/wine-entitlements.plist}
 WB=$S/bin/winebuild
 CP=/bin/cp
 

@@ -2,7 +2,7 @@
 # Install the production mtld3d build into a runtime laid out by assemble_runtime.sh
 # (same result as mtld3d's `make install` into a lib/wine/d3d9/mtld3d subtree, without needing link archives).
 set -euo pipefail
-RT=${1:?runtime}; M=${MTLD3D:-/Users/gc/Developer/mtld3d}; WB=$RT/bin/winebuild; CP=/bin/cp
+RT=${1:?runtime}; M=${MTLD3D:-/Users/gc/Developer/g-cqd/gamehub-stack/mtld3d}; WB=$RT/bin/winebuild; CP=/bin/cp
 T=$RT/lib/wine/d3d9/mtld3d
 for pair in i386-windows:i686-pc-windows-msvc:i686-windows x86_64-windows:x86_64-pc-windows-msvc:x86_64-windows; do
   IFS=: read pe tgt b <<<"$pair"; o=$M/windows/target/$tgt/production
