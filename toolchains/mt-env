@@ -8,7 +8,7 @@ T=/Volumes/ExT2/GameHub/toolchains
 X=$T/xwin
 export RUSTUP_HOME=$T/rustup CARGO_HOME=$T/cargo
 export PATH="$CARGO_HOME/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin"
-export RUST_STABLE=1.99.0 RUST_NIGHTLY=nightly-2026-10-02 NEXTEST_VERSION=0.9.146
+export RUST_STABLE=1.100.1 RUST_NIGHTLY=nightly-2026-10-02 NEXTEST_VERSION=0.9.146
 export WINE_SDK="${MT_WINE_SDK:-$(cat $T/wine-sdk-root.txt)}"
 export LLVM_MINGW=$T/llvm-mingw-20261006-ucrt-macos-universal
 unset WINE_INSTALL_DIR RUSTUP_TOOLCHAIN CARGO_TARGET_DIR

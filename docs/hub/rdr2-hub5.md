@@ -103,7 +103,7 @@ Saved identically to both the live prefix and `launcher/settings/RDR2/system.xml
    - `playportdev/playport` decisions `0111` & `0125` — Playport CEF process-slimming (`NetworkServiceInProcess2,RunVideoCaptureServiceInBrowserProcess`) for Steam/EA/Epic web helpers in `runtime/hub-rules.txt`, plus multi-launcher post-launch trimming (`hub trim {epic,rockstar,steam,ea,ubisoft}` and `hub play --trim`).
    - `mfxswitch/omniscale` (`v5.1.3` bundled runtime installed at `/Volumes/ExT2/GameHub/Tools/OmniScale/MFXSwitchRuntimeBundled`) — wired via `hub play --upscaler {default,metalfx,fsr4-full,fsr4-full-rg,system}` for drop-in FSR 4.1.1 INT8 / MetalFX switching on D3DMetal games.
    - `WinMac` / `BareMetalVI` UMA hygiene — live macOS UMA memory telemetry (`total / wired / compressed / swap / wine RSS` + <=16 GB pressure warning) in `hub status`, `asyncComputeEnabled=false` (single `MTLCommandQueue`), `CS_VALID=1` ad-hoc signatures, and automatic Rockstar `dxmt.conf` self-healing before launch.
-   - **Next medium-term R&D (`hub-6`):** CrossArch / ARM64EC Wine (native ARM64 `wineserver`/`ntdll`/`winemac.drv` + x86_64 PE via `athei/wine` `--enable-archs=arm64ec,i386,x86_64`), D3DMetal 4.0b4+ `WineEventCallbacks2_0` (via `metalsharp/MetalSharp-Wine` `0357`), and tracking `3Shain/dxmt` `feat/d3d12-11` for open-source DX12→Metal.
+   - **Next milestones for `hub-5`:** Completing `hub-5` in-place with CrossArch / ARM64EC Wine (native ARM64 `wineserver`/`ntdll`/`winemac.drv` + x86_64 PE via `athei/wine` `--enable-archs=arm64ec,i386,x86_64`), D3DMetal 4.0b4+ `WineEventCallbacks2_0` (via `metalsharp/MetalSharp-Wine` `0357`), and tracking `3Shain/dxmt` `feat/d3d12-11` for open-source DX12→Metal.
 2. **LARP-based macOS projects (as of Dec 2026):**
    - Pure Wine + D3DMetal forks: `mathiash98/vodka-macos` (68.1), `DevisArjun/vodka-macos` (explicit `<= 18 GiB` RAM-aware profile), `zzoko/larp-macos` (requires M3+ / 24 GB+).
    - Hybrid Direct-Metal forks (bypassing D3DMetal): `sahib453/WinMac` (71.0, `WINMAC_SET=16gb` + FSR 4 Lite), `srt54558/macbox-gdk` (70.5, fixes `mprotect` write-fault storms).
@@ -134,6 +134,5 @@ python3 /Users/gc/Developer/g-cqd/GameHub/scripts/set-tv-1440p.py 1920 1080 60 h
 
 ### Backups Saved on `/Volumes/ExT2/GameHub/Backups/`
 - `rockstar-signed-in-hub5-20261220-025020` — clean signed-in Rockstar `Profiles`, `Cookies`, and `Local State` on `hub-5`.
-- `prefix-rockstar-state-before-restore-20261219-010542` — pre-restore Dec 11/13 Rockstar state.
-- `Launcher-before-reinstall-20261219-013016` — pre-reinstall Rockstar Launcher binaries.
+- Obsolete pre-`hub-5` runtimes (`hub-1`–`hub-4`), build trees (`wine-ours`, `wine-11.23`, `wine-restore`, `wp-audio`), SDKs, old Oct–Dec 19 logs (~23 GB), and expired backups (~14 GB) were purged to keep only `hub-5` and its active build trees.
 - Git backup branches in forks: `backup/pre-rebase-20261220` in `wine`, `dxmt`, and `mtld3d` (plus `backup/restore-20261205-20261220` in `wine`).
