@@ -3,16 +3,19 @@
 
   hub list                       installed games, which launcher each needs, and how well it is known to work
   hub play <game> [options]      start the right launcher (if needed) and the game
-  hub start <steam|ea|ubisoft|rockstar>   start only a launcher
+  hub start <steam|ea|ubisoft|epic|rockstar>   start only a launcher
   hub status                     what is running in the prefix
   hub stop [game]                stop one game, or everything in the prefix (wineserver -k)
   hub trim epic                  stop the Epic launcher's processes while a game runs, to free memory (the game keeps running)
   hub doctor                     check volume, runtimes, prefix and launcher registrations
+  hub ble-bridge [start|stop|status]   the Mac Bluetooth bridge GTBikeV uses (see tools/gtbikev-mac/README.md)
+  hub quickstart [name]          list registered quick starts, or run one (e.g. `hub quickstart gtav` / `gtav-bike`)
 
 <game> is an alias (aoa, bf4, nfs, ...), a Steam app id, or any part of the name.
 Options for play: --restart (stop what runs in the prefix first), --runtime NAME, --metalfx [FACTOR],
   --dxgi wined3d (AoA backend), --debug SPEC (WINEDEBUG), --no-wait, --force (known-blocked games),
-  --keep-launcher (do not stop the Epic launcher 90 s after an Epic game started; see `hub trim`).
+  --keep-launcher (do not stop the Epic launcher 90 s after an Epic game started; see `hub trim`),
+  --mod NAME (enable a registered mod stack for this launch, e.g. `--mod gtbikev` for GTA V; without `--mod`, GTA V runs vanilla).
 
 Layout (HUB_ROOT, default /Volumes/ExT2/GameHub): Prefix/ (one prefix), Runtimes/, Library/{Steam,Ubisoft,Epic}, "EA Games"/,
 Hub/{Logs,State,Home,Temp}. This script and launcher/settings live in the repo; nothing else is needed from it on ExT2.
@@ -32,8 +35,8 @@ STEAM = ROOT / "Library/Steam"
 UBISOFT = ROOT / "Library/Ubisoft"
 EA_GAMES = ROOT / "EA Games"
 
-# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-2 (hub-1 was retired).
-PROVIDER_RUNTIME = {"steam": "hub-2", "ea": "hub-2", "ubisoft": "hub-2", "direct": "hub-2", "epic": "hub-2", "rockstar": "hub-2"}
+# Which runtime each launcher runs on (override with --runtime / HUB_RUNTIME). Every launcher runs on hub-5 (Wine 12.0-rc2 + DXMT v0.81 + mtld3d v0.19.1 + x87sidecar + D3DMetal 4.0b2).
+PROVIDER_RUNTIME = {"steam": "hub-5", "ea": "hub-5", "ubisoft": "hub-5", "direct": "hub-5", "epic": "hub-5", "rockstar": "hub-5"}
 
 # Knowledge about specific games. status: verified (seen working), unverified (never confirmed), blocked (needs anti-cheat that is not bypassed).
 EA_KNOWN = {
@@ -47,12 +50,17 @@ OTHER_KNOWN = {  # standalone installs under Library/Ubisoft/games and Library/E
     "Far Cry 2": dict(exe="bin/FarCry2.exe", status="unverified"),
     "Far Cry 3": dict(exe="bin/farcry3_d3d11.exe", status="unverified"),
     "WATCH_DOGS2": dict(exe="bin/WatchDogs2.exe", status="unverified", note="ships EasyAntiCheat"),
-    "GTAV": dict(exe="PlayGTAV.exe", status="unverified", note="starts via the Epic launcher and Rockstar Launcher; args.txt carries -nobattleye -noBE"),
+    "GTAV": dict(exe="PlayGTAV.exe", status="verified", note="starts via the Epic launcher and Rockstar Launcher; args.txt carries -nobattleye -noBE; GTBikeV: tools/gtbikev-mac"),
 }
 ROCKSTAR_GAMES = {
     # Installed under the Rockstar Games launcher (hub start rockstar); the launcher is the single entry point.
     # app is the title id Rockstar's command line expects (launcher logs show `-minmodeApp=rdr2`).
-    "Red Dead Redemption 2": dict(exe="RDR2.exe", app="rdr2"),
+    "Red Dead Redemption 2": dict(
+        exe="RDR2.exe",
+        app="rdr2",
+        status="verified",
+        note="hub-5 (Wine 12.0-rc2) + D3DMetal 4.0b2 (-dx12, MetalFX ready); DualShock 4 via Hidraw=1; RetinaMode=n for Direct fullscreen",
+    ),
 }
 # Game processes that get DXMT settings of their own as env= fields of a compat rule: DXMT's info log in Hub/Logs/dxmt-<folder>/,
 # launcher/settings/<folder>/dxmt.conf when it exists, the HUB_DXMT_HUD/HUB_DXMT_DUMP switches and, under SCOPED_FX, --metalfx.
@@ -79,11 +87,68 @@ ALIASES = {
     "bf3": "Battlefield 3", "bf4": "Battlefield 4", "bf1": "Battlefield 1", "bfv": "Battlefield V",
     "nfs": "Need for Speed", "nfs2015": "Need for Speed", "c3": "Crysis 3", "f124": "F1 24",
     "rdr2": "Red Dead Redemption 2", "reddead": "Red Dead Redemption 2",
+    "gtav": "GTAV", "gta5": "GTAV",
     "c2r": "2096600", "crysis2": "2096600", "c2": "2096600",
     "fc2": "Far Cry 2", "fc3": "Far Cry 3", "acu": "Assassin's Creed Unity", "wd2": "WATCH_DOGS2",
 }
+
+# Per-game mod stacks that can be toggled cleanly per launch without moving or deleting files on disk.
+# For GTA V, ScriptHookV / ScriptHookVDotNet / GTBikeV all enter through native `dinput8.dll` (the ASI loader).
+# Switching `HKCU\Software\Wine\AppDefaults\GTA5.exe\DllOverrides` `dinput8` between `native,builtin` (modded) and
+# `builtin` (vanilla) keeps every mod file in place while cleanly loading or bypassing the entire ASI/SHVDN stack.
+GAME_MODS = {
+    "GTAV": {
+        "gtbikev": dict(
+            exe="GTA5.exe",
+            dll_overrides={"dinput8": ("native,builtin", "builtin")},
+            ble_bridge=True,
+            requires=("ScriptHookV.dll", "dinput8.dll", "ScriptHookVDotNet.asi", "Scripts/GTBikeV.dll",
+                      "Scripts/BLE_Receiver.dll", "Scripts/BLE_Receiver.dll.winrt", "Scripts/ANT_Receiver.dll",
+                      "GTA5.exe.config"),
+        ),
+        "gtbikevswift": dict(
+            exe="GTA5.exe",
+            dll_overrides={"dinput8": ("native,builtin", "builtin")},
+            ble_bridge=False,
+            swift_daemon=True,
+            requires=("ScriptHookV.dll", "dinput8.dll", "GTBikeVShim.asi"),
+        ),
+    },
+}
+
+# Named one-shot quick starts: each wraps a known-good game launch plus optional mod stack selection.
+QUICKSTARTS = {
+    "gtav": dict(
+        game="GTAV",
+        mod=None,
+        aliases=("gta5", "gtav-vanilla", "gta5-vanilla"),
+        description="GTA V vanilla (clean launch, bypasses ScriptHookV / GTBikeV via builtin dinput8)",
+        requires=(),
+        ble_bridge=False,
+    ),
+    "gtav-bike": dict(
+        game="GTAV",
+        mod="gtbikev",
+        aliases=("gtbikev", "gtabike", "gta5-bike"),
+        description="GTA V with GTBikeV smart-trainer mod (ScriptHookV + SHVDN + CoreBluetooth BLE bridge + DX11)",
+        requires=GAME_MODS["GTAV"]["gtbikev"]["requires"],
+        ble_bridge=True,
+    ),
+    "gtav-bike-swift": dict(
+        game="GTAV",
+        mod="gtbikevswift",
+        aliases=("gtbikev-swift", "gta5-bike-swift"),
+        description="GTA V with zero-CLR GTBikeVShim.asi + native ARM64 Swift gtbikev-daemon (CoreBluetooth + UDP 127.0.0.1:47120)",
+        requires=GAME_MODS["GTAV"]["gtbikevswift"]["requires"],
+        ble_bridge=False,
+        swift_daemon=True,
+    ),
+}
 # Per-game settings kept across sessions: (settings file inside the prefix, golden copy in this repo)
-SETTINGS = {"318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini")}
+SETTINGS = {
+    "318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini"),
+    "Red Dead Redemption 2": ("drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", "settings/RDR2/system.xml"),
+}
 
 # ---------------------------------------------------------------- display adaptation
 
@@ -104,10 +169,15 @@ GAME_DISPLAY_ADAPTERS = {
     "Need for Speed (2015)": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "Need for Speed": ("frostbite", "drive_c/users/crossover/Documents/Need For Speed/settings/PROFILEOPTIONS_profile", False),
     "GTAV": ("gtav", "drive_c/users/crossover/Documents/Rockstar Games/GTA V/settings.xml", True),
+    "Red Dead Redemption 2": ("rdr2", "drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", True),
     "Command & Conquer: Generals": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Data/Options.ini", False),
     "Command & Conquer Generals Zero Hour": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Zero Hour Data/Options.ini", False),
     "Act of Aggression": ("aoa", "drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", False),
 }
+
+# Games whose fullscreen swapchain fills the display only when Wine RetinaMode is off (otherwise 2560x1440 sits in
+# the top-left quarter of a 5K backing buffer under D3DMetal).
+GAME_RETINA_MODE = {"Red Dead Redemption 2": "n"}
 
 
 K_DISPLAY_MODE_NATIVE_FLAG = 0x02000000   # IOGraphicsTypes.h kDisplayModeNativeFlag
@@ -185,6 +255,24 @@ def get_display_facts():
         return 1, 1920, 1080, 1920, 1080, 60.0
 
 
+# Render-resolution caps (rendered height in pixels) for games whose memory use at the display's native size outgrows a
+# 16 GB Mac. GTA V at 3840x2160 grew GPU memory by ~2.6 GB on explosions and flashes, pushed the Mac into swap and froze
+# the game on a white frame for several seconds (2026-11-28); the game scales its render size to the full screen.
+GAME_RENDER_HEIGHT_CAP = {"GTAV": 1440, "Red Dead Redemption 2": 1440}
+
+
+def cap_render_size(game_name, width, height):
+    """`width` x `height` scaled down (aspect kept, even sizes) to the game's GAME_RENDER_HEIGHT_CAP; unchanged otherwise.
+    HUB_RENDER_HEIGHT_CAP overrides the cap (0 turns it off)."""
+    cap = GAME_RENDER_HEIGHT_CAP.get(game_name)
+    env_cap = os.environ.get("HUB_RENDER_HEIGHT_CAP")
+    if env_cap is not None and env_cap.strip().isdigit():
+        cap = int(env_cap) or None
+    if not cap or height <= cap:
+        return width, height
+    return int(round(width * cap / height / 2)) * 2, cap
+
+
 def compute_display_settings(point_w, point_h, pixel_w, pixel_h, refresh_hz, high_dpi=False):
     """Compute optimal game resolution, refresh, and RetinaMode setting based on display scaling and game capability."""
     hz_int = max(60, int(round(refresh_hz)))
@@ -239,6 +327,17 @@ def update_gtav_settings_text(text, width, height, hz_int):
     return text
 
 
+def update_rdr2_settings_text(text, width, height, hz_int):
+    """Update RDR2 system.xml with screenWidth/screenHeight (fullscreen & windowed) and refresh rate."""
+    text = re.sub(r'<screenWidth\s+value="[^"]*"', f'<screenWidth value="{width}"', text)
+    text = re.sub(r'<screenHeight\s+value="[^"]*"', f'<screenHeight value="{height}"', text)
+    text = re.sub(r'<screenWidthWindowed\s+value="[^"]*"', f'<screenWidthWindowed value="{width}"', text)
+    text = re.sub(r'<screenHeightWindowed\s+value="[^"]*"', f'<screenHeightWindowed value="{height}"', text)
+    text = re.sub(r'<refreshRateNumerator\s+value="[^"]*"', f'<refreshRateNumerator value="{hz_int * 1000}"', text)
+    text = re.sub(r'<refreshRateDenominator\s+value="[^"]*"', '<refreshRateDenominator value="1000"', text)
+    return text
+
+
 def update_ini_resolution_text(text, key, value_str):
     """Update an INI file resolution entry like 'Resolution = 1920 1080'."""
     pattern = re.compile(r'^[ \t]*' + re.escape(key) + r'[ \t]*=.*$', re.MULTILINE)
@@ -273,6 +372,8 @@ def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="fros
         updated = update_profile_text(text, width, height, hz_int, hz_float)
     elif kind == "gtav":
         updated = update_gtav_settings_text(text, width, height, hz_int)
+    elif kind == "rdr2":
+        updated = update_rdr2_settings_text(text, width, height, hz_int)
     elif kind == "generals":
         updated = update_ini_resolution_text(text, "Resolution", f"{width} {height}")
     elif kind == "aoa":
@@ -344,6 +445,9 @@ def adapt_game_display(game_name, verbose=True):
     target_w, target_h, hz_int, hz_float, retina_mode = compute_display_settings(
         point_w, point_h, pixel_w, pixel_h, refresh_hz, high_dpi=high_dpi
     )
+    if game_name in GAME_RETINA_MODE:
+        retina_mode = GAME_RETINA_MODE[game_name]
+    target_w, target_h = cap_render_size(game_name, target_w, target_h)
     if not running_runtime():
         reg_updated = update_user_reg_retina(PREFIX / "user.reg", retina_mode)
         if reg_updated and verbose:
@@ -389,6 +493,7 @@ def watch_display_loop(game_name, interval=2.0):
             target_w, target_h, hz_int, hz_float, _ = compute_display_settings(
                 cur_state[1], cur_state[2], pixel_w, pixel_h, refresh_hz, high_dpi=high_dpi
             )
+            target_w, target_h = cap_render_size(game_name, target_w, target_h)
             prof_path = PREFIX / rel
             changed = adapt_profile_file(prof_path, target_w, target_h, hz_int, hz_float, kind=kind)
             log(f"display changed to {target_w}x{target_h}@{hz_int}Hz (display {main_id}, profile_updated={changed})")
@@ -676,6 +781,8 @@ def game_env(provider, fx):
         conf = HERE / "settings" / folder / "dxmt.conf"
         if conf.is_file():
             env.append(f"DXMT_CONFIG_FILE={conf}")   # a unix path: DXMT cannot open the same file given as Z:\\...
+        if os.environ.get("HUB_DXMT_MEMTRACE"):   # debug: log Metal memory growth per frame and big allocations (needs the gtav-memtrace DXMT build)
+            env.append("DXMT_MEMTRACE=1")
         if os.environ.get("HUB_DXMT_HUD"):   # debug: Apple's Metal HUD with DXMT's lines (for example "MetalFX: Spatial", "Scale: 1920x1200->3600x2250")
             env.append("MTL_HUD_ENABLED=1")
         if fx:
@@ -700,9 +807,20 @@ def session_env(rt, provider, opts):
     fx = metalfx_factor(opts.metalfx) if opts.metalfx else None
     scoped = provider in SCOPED_FX
     ext = rtp / "lib/external"
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "USER": "Player", "HOME": str(HOME), "TMPDIR": str(TEMP),
+    tz = os.environ.get("TZ")
+    if not tz:
+        try:
+            lt = os.path.realpath("/etc/localtime")
+            if "/zoneinfo/" in lt:
+                tz = lt.split("/zoneinfo/", 1)[1]
+        except OSError:
+            tz = None
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "USER": "crossover", "HOME": str(HOME), "TMPDIR": str(TEMP),
            "WINEPREFIX": str(PREFIX), "WINEMSYNC": os.environ.get("HUB_WINEMSYNC", "1"), "WINEDEBUG": opts.debug or "-all",
+           "WINE_COMPUTERNAME": os.environ.get("HUB_COMPUTERNAME", "MBP23"),
            "WINEDLLOVERRIDES": "mscoree,mshtml=d;winemenubuilder.exe=d", "WINE_COMPATDB": compat_db(rt, opts.dxgi or "dxmt", game_env(provider, fx))}
+    if tz:
+        env["TZ"] = tz
     if ext.is_dir():
         env["DYLD_FALLBACK_LIBRARY_PATH"] = f"{ext}:{ext}/media:{ext}/vulkan"
         env["VK_ICD_FILENAMES"] = f"{ext}/vulkan/MoltenVK_icd.json"
@@ -716,6 +834,14 @@ def session_env(rt, provider, opts):
     if fx and not scoped:
         env["DXMT_METALFX_SPATIAL_SWAPCHAIN"] = "1"
         env["DXMT_CONFIG"] = f"d3d11.metalSpatialUpscaleFactor={fx}"
+    msync_fast = os.environ.get("HUB_MSYNC_FAST")
+    if msync_fast and Path(msync_fast).is_file():
+        existing = env.get("DYLD_INSERT_LIBRARIES", "")
+        env["DYLD_INSERT_LIBRARIES"] = f"{msync_fast}:{existing}" if existing else msync_fast
+        if os.environ.get("MSYNC_FAST_STATS"):
+            env["MSYNC_FAST_STATS"] = os.environ["MSYNC_FAST_STATS"]
+        if os.environ.get("MSYNC_FAST_SPIN"):
+            env["MSYNC_FAST_SPIN"] = os.environ["MSYNC_FAST_SPIN"]
     return env
 
 
@@ -775,10 +901,41 @@ def rockstar_client():
     return p if p.is_file() else None
 
 
+def clear_rockstar_renderer_cache():
+    """Drop SocialClubHelper's Chromium GPU/shader/code caches (keeps login/cookies).
+    After an abrupt stop these caches can wedge the renderer into a 'no connection' restart loop."""
+    base = PREFIX / "drive_c/users/crossover/AppData/Local/Rockstar Games/Social Club/Launcher/Renderer"
+    for rel in ("GrShaderCache", "GraphiteDawnCache", "Default/GPUCache", "Default/Code Cache"):
+        shutil.rmtree(base / rel, ignore_errors=True)
+
+
 def rockstar_online(text, since):
     """Whether the launcher's own log (`text`; lines start with "[YYYY-MM-DD HH:MM:SS.mmm]") shows a sign-in at or after
     `since` ("YYYY-MM-DD HH:MM:SS"). The file is replaced at each start, and may still be the previous session's."""
     return any("SIGNED ONLINE" in line and line[1:20] >= since for line in text.splitlines())
+
+
+def rockstar_ui_active(text, since):
+    """Whether the Rockstar launcher has signed in AND finished bringing up its MainWindow at or after `since`.
+    External launch requests (-minmodeApp=...) sent before MainWindow is Active are ignored with
+    'Ignoring game launch request due to main window unavailable'."""
+    in_main = False
+    online = False
+    active = False
+    for line in text.splitlines():
+        if line[1:20] < since:
+            continue
+        if "SIGNED ONLINE" in line:
+            online = True
+        if "UiWindowController::SetContext: Auth -> MainWindow" in line or "UiWindowController SetContext: Auth -> MainWindow" in line:
+            in_main = True
+            active = False
+        elif in_main and ("UiWindowController::SetState:" in line or "UiWindowController SetState:" in line):
+            if line.rstrip().endswith("-> Active"):
+                active = True
+            else:
+                active = False
+    return online and active
 
 
 def epic_client():
@@ -828,7 +985,13 @@ def epic_app_name(game_dir):
         print(f"hub: cannot read {listing}: {e}", file=sys.stderr)
         return None
     loc = unix_to_win(game_dir).lower()
-    return next((e.get("AppName") for e in entries if e.get("InstallLocation", "").lower() == loc and e.get("AppName")), None)
+    for e in entries:
+        if e.get("InstallLocation", "").lower() == loc and e.get("AppName"):
+            # the launcher (20.x) ignores apps/<AppName> launch links; it takes apps/<namespace>:<item>:<app>
+            if e.get("NamespaceId") and e.get("ItemId"):
+                return f"{e['NamespaceId']}%3A{e['ItemId']}%3A{e['AppName']}"
+            return e["AppName"]
+    return None
 
 
 def adopt_epic_installs():
@@ -996,6 +1159,31 @@ def register_ubisoft_installs(rt, env):
                            cwd=str(TEMP), capture_output=True, text=True, check=False)
         print(f"set {folder}'s executable for Ubisoft Connect's Play: {exe}" if r.returncode == 0
               else f"hub: could not set {folder}'s executable: {r.stderr.strip()[:200]}")
+
+
+def epic_launch_uri(rt, env, uri, log):
+    """Have the Epic launcher act on `uri` (for example a game launch link).
+
+    A second launcher process hands a link to the running one through a file in UnrealEngineLauncher/com/ and a directory
+    change notification, which Wine's server has only with inotify (Linux), so on macOS the running launcher never sees it.
+    A starting launcher also reads the registry value PendingUri ("<unix time>|<uri>", what it saves for itself across its
+    self-restart; older than a few minutes is discarded). So: stop the launcher, leave the link there, start it again."""
+    pat = re.compile(TRIM_PATTERNS["epic"])
+    victims = [pid for pid, _, cmd in ps() if pat.search(cmd) and "x87sidecar" not in cmd and "launcher/hub" not in cmd]
+    for pid in victims:
+        try:
+            os.kill(pid, 15)
+        except OSError:
+            pass
+    if victims:
+        wait_for(lambda: not [1 for _, _, c in ps() if re.search(r"EpicGamesLauncher\.exe", c)], 30, "the Epic launcher to stop", every=1)
+    r = subprocess.run([str(RUNTIMES / rt / "bin/wine"), "reg", "add", "HKCU\\Software\\Epic Games\\EpicGamesLauncher", "/v", "PendingUri",
+                        "/d", f"{int(time.time())}|{uri}", "/f"], env=env, cwd=str(TEMP), capture_output=True, text=True, check=False)
+    if r.returncode:
+        die(f"cannot hand the link to the Epic launcher: {r.stderr.strip()[:200]}")
+    exe = epic_client()
+    spawn(rt, env, [unix_to_win(exe), "-SkipBuildPatchPrereq"], log)
+    print("restarted the Epic launcher with the launch request" if victims else "started the Epic launcher with the launch request")
 
 
 STEAM_LOGON_LIMIT = 600   # s: a self-update and the web helpers' first start can take minutes
@@ -1177,13 +1365,23 @@ def start_provider(provider, rt, opts):
         exe = rockstar_client()
         if not exe:
             die("Rockstar Games Launcher not found in the prefix")
-        log = LOGS / f"rockstar-{stamp()}.log"
         own = PREFIX / "drive_c/users/crossover/Documents/Rockstar Games/Launcher/launcher.log"
-        since = time.strftime("%Y-%m-%d %H:%M:%S")
-        spawn(rt, env, [unix_to_win(exe)], log)
-        print(f"starting Rockstar Games Launcher on {rt} (log {log})")
-        # a request to start a game sent before the launcher listens is dropped: its second instance just exits
-        wait_for(lambda: rockstar_online(log_tail_from(own, 0), since), 120, "the Rockstar launcher to sign in (sign in if it asks)")
+        for attempt in (1, 2):
+            clear_rockstar_renderer_cache()
+            log = LOGS / f"rockstar-{stamp()}.log"
+            since = time.strftime("%Y-%m-%d %H:%M:%S")
+            spawn(rt, env, [unix_to_win(exe)], log)
+            print(f"starting Rockstar Games Launcher on {rt} (log {log})")
+            # a request to start a game sent before the launcher's MainWindow is Active is ignored
+            if wait_for(lambda: rockstar_ui_active(log_tail_from(own, 0), since), 120,
+                        "the Rockstar launcher to sign in and open its main window (sign in if it asks)"):
+                break
+            if attempt == 2:
+                die(f"the Rockstar launcher did not open its main window (see {log})")
+            # its Social Club UI helper died (the launcher then waits for a window forever): start it again
+            print("restarting the Rockstar launcher")
+            stop_all(rt)
+        time.sleep(2)   # let SocialClubHelper settle before sending -minmodeApp
     return env
 
 
@@ -1235,13 +1433,63 @@ def stop_all(rt=None):
 
 # ---------------------------------------------------------------- play
 
+def game_mod_override_changes(game_name, mod_name):
+    """Return [(exe, dll, mode), ...] to apply in `HKCU\\Software\\Wine\\AppDefaults\\<exe>\\DllOverrides`
+    before launching `game_name` with `mod_name` (None for vanilla). Empty for games without toggleable mods."""
+    mods = GAME_MODS.get(game_name)
+    if not mods:
+        return []
+    if mod_name is not None and mod_name not in mods:
+        die(f"unknown mod '{mod_name}' for {game_name} (known: {', '.join(sorted(mods))})")
+    merged = {}
+    for name, spec in mods.items():
+        enabled = (name == mod_name)
+        for dll, (on_mode, off_mode) in spec.get("dll_overrides", {}).items():
+            key = (spec["exe"], dll)
+            if enabled or key not in merged:
+                merged[key] = on_mode if enabled else off_mode
+    return [(exe, dll, mode) for (exe, dll), mode in merged.items()]
+
+
+def apply_game_mod_mode(rt, env, g, mod_name):
+    """Configure `g`'s toggleable mod stack for this launch (`mod_name` or None for vanilla)."""
+    changes = game_mod_override_changes(g.name, mod_name)
+    if not changes:
+        return
+    if mod_name is not None:
+        spec = GAME_MODS[g.name][mod_name]
+        missing = quickstart_missing(g.path, spec)
+        if missing:
+            die(f"{g.name} mod '{mod_name}': missing files under {g.path}: {', '.join(missing)}")
+    wine = str(RUNTIMES / rt / "bin/wine")
+    for exe, dll, mode in changes:
+        key = f"HKCU\\Software\\Wine\\AppDefaults\\{exe}\\DllOverrides"
+        r = subprocess.run([wine, "reg", "add", key, "/v", dll, "/t", "REG_SZ", "/d", mode, "/f"],
+                           env=env, cwd=str(TEMP), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=120, check=False)
+        if r.returncode:
+            die(f"cannot set {exe} {dll}={mode}: {r.stderr.strip()[-200:]}")
+    if mod_name:
+        print(f"{g.name}: mod '{mod_name}' enabled ({', '.join(f'{d}={m}' for _, d, m in changes)})")
+    else:
+        print(f"{g.name}: vanilla mode — mods disabled ({', '.join(f'{d}={m}' for _, d, m in changes)})")
+
+
 def play(args):
     games = discover()
     g = find_game(games, args.game)
+    mod_name = getattr(args, "mod", None)
+    if mod_name is not None:
+        mod_name = norm(mod_name)
+        if mod_name in ("none", "off", "vanilla"):
+            mod_name = None
     if not g.installed:
         die(f"{g.name} is not usable: {g.note or 'not installed'}")
     if g.status == "blocked" and not args.force:
         die(f"{g.name} is known not to work: {g.note}. (--force to try anyway)")
+    if mod_name is not None and mod_name not in GAME_MODS.get(g.name, {}):
+        known = ", ".join(sorted(GAME_MODS.get(g.name, {}))) or "none"
+        die(f"unknown mod '{mod_name}' for {g.name} (known: {known})")
     provider = g.provider
     rt = args.runtime or os.environ.get("HUB_RUNTIME") or PROVIDER_RUNTIME.get(provider, PROVIDER_RUNTIME["direct"])
     if not (RUNTIMES / rt / "bin/wine").exists():
@@ -1266,7 +1514,15 @@ def play(args):
         stop_all(cur_rt)
         up = set()
     env = session_env(rt, provider, args)
-    need = provider if provider in ("steam", "ea", "epic", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
+    # Apply display settings & Wine RetinaMode BEFORE starting the provider/wineserver so user.reg takes effect immediately.
+    if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
+        adapt_game_display(g.name)
+    # Epic: epic_launch_uri (re)starts the launcher itself with the launch request
+    need = provider if provider in ("steam", "ea", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
+    if provider == "epic":
+        set_pad_mode(rt, env, provider)
+        record_session(rt, provider, args)
+        adopt_epic_installs()
     if need and need not in provider_running():
         env = start_provider(need, rt, args)
     if provider == "ea" and not ea_booted():
@@ -1275,15 +1531,25 @@ def play(args):
     if g.status != "verified":
         print(f"note: {g.name} has not been confirmed working here ({g.note or 'unverified'})")
     # per-game settings
-    if g.id in SETTINGS:
-        rel, golden = SETTINGS[g.id]
+    settings_key = g.id if g.id in SETTINGS else (g.name if g.name in SETTINGS else None)
+    if settings_key:
+        rel, golden = SETTINGS[settings_key]
         live, keep = PREFIX / rel, STATE / g.name.replace(" ", "") / Path(rel).name
         live.parent.mkdir(parents=True, exist_ok=True)
         keep.parent.mkdir(parents=True, exist_ok=True)
         if not live.exists():
             shutil.copy2(keep if keep.exists() else HERE / golden, live)
-    if g.name in GAME_DISPLAY_ADAPTERS:
-        adapt_game_display(g.name)
+            if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
+                adapt_game_display(g.name)
+    apply_game_mod_mode(rt, env, g, mod_name)
+    mod_spec = GAME_MODS.get(g.name, {}).get(mod_name, {}) if mod_name else {}
+    needs_ble = bool(mod_spec.get("ble_bridge"))
+    needs_swift_daemon = bool(mod_spec.get("swift_daemon"))
+    if needs_ble and g.name in BLE_GAMES and g.path and (g.path / BLE_GAMES[g.name]).exists():
+        start_ble_bridge()
+    if needs_swift_daemon:
+        if not start_gtbikev_daemon():
+            die(f"{g.name} mod '{mod_name}': GTBikeVSwift daemon failed to start (see {LOGS / 'gtbikev-daemon.log'})")
     offsets = {"console": size(STEAM / "logs/console_log.txt")}
     plog = LOGS / f"play-{norm(g.name)}-{stamp()}.log"
     if provider == "steam":
@@ -1309,7 +1575,7 @@ def play(args):
         app = epic_app_name(g.path)
         if not app:
             die(f"{g.name} is not registered in the Epic launcher; run `hub start epic` once so it adopts {g.path}")
-        spawn(rt, env, ["start", f"com.epicgames.launcher://apps/{app}?action=launch&silent=true"], plog)
+        epic_launch_uri(rt, env, f"com.epicgames.launcher://apps/{app}?action=launch&silent=true", plog)
     elif provider == "rockstar":   # the launcher owns authentication and Cloud Save: ask it to start the title
         app = g.extra.get("app") or g.name.lower().replace(" ", "")
         spawn(rt, env, [unix_to_win(rockstar_client()), f"-minmodeApp={app}"], plog)
@@ -1365,15 +1631,198 @@ def play(args):
         if g.name in GAME_DISPLAY_ADAPTERS:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch_display", g.name], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        if provider in TRIM_PATTERNS and not args.keep_launcher:   # free the launcher's memory once the game has had time to start up
+        if provider in AUTO_TRIM_PROVIDERS and not args.keep_launcher:   # free the launcher's memory once the game has had time to start up
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_trim_later", provider, str(TRIM_DELAY)], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             print(f"the {provider} launcher will be stopped in {TRIM_DELAY} s to free memory (--keep-launcher to prevent)")
-        if g.id in SETTINGS:   # copy the settings the game saved once it exits
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_keep", g.id], start_new_session=True,
+        if settings_key:   # copy the settings the game saved once it exits
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_keep", settings_key], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         sys.exit(1)
+
+
+# GTBikeV (GTA V cycling mod) reaches smart trainers through BLE_Receiver.dll, which uses WinRT Bluetooth that Wine lacks.
+# tools/gtbikev-mac/build.py --install rebuilds that DLL to talk to ble-bridge (CoreBluetooth on 127.0.0.1:47110) and keeps
+# the original as the marker below. The bridge runs as a background app bundle so that macOS asks for, and remembers, the
+# Bluetooth permission for the bridge itself rather than for whatever terminal started the hub.
+BLE_BRIDGE_SRC = HERE.parent / "tools/gtbikev-mac"
+BLE_BRIDGE_APP = STATE / "bin/BLE Bridge.app"
+BLE_GAMES = {"GTAV": "Scripts/BLE_Receiver.dll.winrt"}
+GTBIKEV_SWIFT_DAEMON_APP = STATE / "bin/GTBikeVSwift Daemon.app"
+GTBIKEV_SWIFT_REPO = Path(os.environ.get("GTBIKEV_SWIFT_REPO", str(Path.home() / "Developer/g-cqd/GTBikeVSwift")))
+
+
+def gtbikev_daemon_pids():
+    return [pid for pid, _, cmd in ps() if cmd.endswith("GTBikeVSwift Daemon.app/Contents/MacOS/gtbikev-daemon")]
+
+
+def gtbikev_daemon_app():
+    exe = GTBIKEV_SWIFT_DAEMON_APP / "Contents/MacOS/gtbikev-daemon"
+    if exe.exists():
+        return GTBIKEV_SWIFT_DAEMON_APP
+    deploy = GTBIKEV_SWIFT_REPO / "Scripts/deploy-live.sh"
+    if deploy.is_file():
+        r = subprocess.run([str(deploy), "build-app"], capture_output=True, text=True, check=False)
+        if r.returncode == 0 and exe.exists():
+            return GTBIKEV_SWIFT_DAEMON_APP
+        print(f"hub: cannot build GTBikeVSwift Daemon.app: {(r.stderr or r.stdout).strip()[:300]}", file=sys.stderr)
+    else:
+        print(f"hub: GTBikeVSwift Daemon.app not found at {GTBIKEV_SWIFT_DAEMON_APP}", file=sys.stderr)
+    return None
+
+
+def start_gtbikev_daemon():
+    if gtbikev_daemon_pids():
+        return True
+    app = gtbikev_daemon_app()
+    if not app:
+        return False
+    log = LOGS / "gtbikev-daemon.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    open_cmd = ["open", "-g", "-j", "--stdout", str(log), "--stderr", str(log)]
+    for var in ("GTBIKEV_SIM_PROFILE", "GTBIKEV_DOCS_DIR", "GTBIKEV_ACTIVITIES_DIR",
+                "GTBIKEV_WORKOUTS_DIR", "GTBIKEV_CONFIG", "GTBIKEV_IPC_PORT"):
+        val = os.environ.get(var)
+        if val:
+            open_cmd += ["--env", f"{var}={val}"]
+    open_cmd.append(str(app))
+    subprocess.run(open_cmd, check=False)
+    ok = wait_for(gtbikev_daemon_pids, 10, "the GTBikeVSwift daemon to start", every=1)
+    print(f"GTBikeVSwift daemon running (log {log})" if ok else f"hub: the GTBikeVSwift daemon did not start; see {log}")
+    return bool(ok)
+
+
+def ble_bridge_app():
+    """The bridge app bundle, built with swiftc when the source is newer; None when it cannot be built."""
+    src, plist = BLE_BRIDGE_SRC / "ble-bridge.swift", BLE_BRIDGE_SRC / "Info.plist"
+    exe = BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge"
+    if exe.exists() and exe.stat().st_mtime >= max(src.stat().st_mtime, plist.stat().st_mtime):
+        return BLE_BRIDGE_APP
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(plist, BLE_BRIDGE_APP / "Contents/Info.plist")
+    r = subprocess.run(["swiftc", "-O", str(src), "-o", str(exe)], capture_output=True, text=True, check=False)
+    if r.returncode:
+        print(f"hub: cannot build the BLE bridge: {r.stderr.strip()[:300]}", file=sys.stderr)
+        return None
+    sign_id = os.environ.get("HUB_CODESIGN_IDENTITY", "-")
+    if sign_id == "-":
+        local_cfg = BLE_BRIDGE_SRC / "launcher-app/Signing.local.xcconfig"
+        if local_cfg.exists():
+            txt = local_cfg.read_text(errors="ignore")
+            m_id = re.search(r"^\s*CODE_SIGN_IDENTITY\s*=\s*(.+?)\s*$", txt, re.M)
+            m_team = re.search(r"^\s*DEVELOPMENT_TEAM\s*=\s*(\S+)", txt, re.M)
+            if m_id and m_id.group(1) != "-":
+                sign_id = m_id.group(1)
+                if m_team:
+                    ident_out = subprocess.run(["security", "find-identity", "-v", "-p", "codesigning"],
+                                               capture_output=True, text=True, check=False).stdout
+                    m_full = re.search(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"' + re.escape(sign_id) + r'[^"]*\(' + re.escape(m_team.group(1)) + r'\)"', ident_out, re.M)
+                    if m_full:
+                        sign_id = m_full.group(1)
+    sign_cmd = ["codesign", "-s", sign_id, "--force", "--deep"]
+    if sign_id != "-":
+        sign_cmd += ["--options", "runtime", "--timestamp=none"]
+    sign_cmd.append(str(BLE_BRIDGE_APP))
+    if subprocess.run(sign_cmd, capture_output=True, check=False).returncode != 0 and sign_id != "-":
+        subprocess.run(["codesign", "-s", "-", "--force", str(BLE_BRIDGE_APP)], capture_output=True, check=False)
+    return BLE_BRIDGE_APP
+
+
+def ble_bridge_pids():
+    return [pid for pid, _, cmd in ps() if cmd.endswith("BLE Bridge.app/Contents/MacOS/ble-bridge")]
+
+
+def start_ble_bridge():
+    if ble_bridge_pids():
+        return True
+    app = ble_bridge_app()
+    if not app:
+        return False
+    log = LOGS / "ble-bridge.log"
+    subprocess.run(["open", "-g", "-j", "--stdout", str(log), "--stderr", str(log), str(app)], check=False)
+    ok = wait_for(ble_bridge_pids, 10, "the BLE bridge to start", every=1)
+    print(f"BLE bridge for GTBikeV running (log {log})" if ok else f"hub: the BLE bridge did not start; see {log}")
+    return bool(ok)
+
+
+def resolve_quickstart(name):
+    q = norm(name)
+    for key, spec in QUICKSTARTS.items():
+        if norm(key) == q or any(norm(a) == q for a in spec.get("aliases", ())):
+            return key, spec
+    return None, None
+
+
+def quickstart_missing(game_dir, spec):
+    if not game_dir:
+        return list(spec.get("requires", ()))
+    return [rel for rel in spec.get("requires", ()) if not (game_dir / rel).exists()]
+
+
+def cmd_quickstart(args):
+    games = discover()
+    if not args.name or args.list:
+        rows = [("QUICKSTART", "GAME", "STATE", "DESCRIPTION")]
+        for key, spec in sorted(QUICKSTARTS.items()):
+            try:
+                g = find_game(games, spec["game"])
+            except SystemExit:
+                g = None
+            missing = quickstart_missing(g.path if g else None, spec) if (g and g.installed) else ["game not installed"]
+            state = "ready" if not missing else f"missing: {', '.join(missing[:3])}"
+            aliases = spec.get("aliases", ())
+            label = f"{key} ({', '.join(aliases)})" if aliases else key
+            rows.append((label, spec["game"], state, spec["description"]))
+        w = [max(len(r[i]) for r in rows) for i in range(3)]
+        for r in rows:
+            print("  ".join(r[i].ljust(w[i]) for i in range(3)) + "  " + r[3])
+        return
+    key, spec = resolve_quickstart(args.name)
+    if not spec:
+        die(f"unknown quickstart '{args.name}' (known: {', '.join(sorted(QUICKSTARTS))})")
+    g = find_game(games, spec["game"])
+    if not g.installed:
+        die(f"quickstart '{key}': {g.name} is not installed")
+    missing = quickstart_missing(g.path, spec)
+    if missing:
+        die(f"quickstart '{key}': missing mod files under {g.path}: {', '.join(missing)} (see tools/gtbikev-mac/README.md)")
+    if args.check:
+        if spec.get("ble_bridge"):
+            bridge = "running" if ble_bridge_pids() else ("built" if (BLE_BRIDGE_APP / "Contents/MacOS/ble-bridge").exists() else "not built yet")
+            print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (BLE bridge: {bridge})")
+        elif spec.get("swift_daemon"):
+            daemon = "running" if gtbikev_daemon_pids() else ("built" if (GTBIKEV_SWIFT_DAEMON_APP / "Contents/MacOS/gtbikev-daemon").exists() else "not built yet")
+            print(f"[ok] quickstart {key}: {g.name} + all {len(spec.get('requires', ()))} mod files present (GTBikeVSwift daemon: {daemon})")
+        else:
+            print(f"[ok] quickstart {key}: {g.name} vanilla ready (mods bypassed via builtin dinput8)")
+        return
+    args.game = spec["game"]
+    args.mod = spec.get("mod")
+    play(args)
+
+
+def cmd_ble_bridge(args):
+    if args.action == "stop":
+        for pid in ble_bridge_pids():
+            os.kill(pid, 15)
+        print("BLE bridge stopped")
+    elif args.action == "status":
+        print(f"BLE bridge: {'running' if ble_bridge_pids() else 'not running'}")
+    else:
+        start_ble_bridge()
+
+
+def cmd_gtbikev_daemon(args):
+    if args.action == "stop":
+        for pid in gtbikev_daemon_pids():
+            os.kill(pid, 15)
+        print("GTBikeVSwift daemon stopped")
+    elif args.action == "status":
+        print(f"GTBikeVSwift daemon: {'running' if gtbikev_daemon_pids() else 'not running'}")
+    else:
+        if not start_gtbikev_daemon():
+            sys.exit(1)
 
 
 ACTIVATE_SRC = HERE / "macos/activate-handoff.swift"
@@ -1446,7 +1895,7 @@ def activate_later(pid, delay):
 
 
 def keep_settings(gid):
-    games = [g for g in discover() if g.id == gid]
+    games = [g for g in discover() if g.id == gid or g.name == gid]
     if not games:
         return
     g = games[0]
@@ -1515,7 +1964,11 @@ def cmd_stop(args):
 
 # Processes of a store launcher that a running game does not need: closing them returns their memory (the Epic stack held
 # about 5 GB, mostly compressed, while GTA V ran, and the Mac swapped 50-400 MB/s)
-TRIM_PATTERNS = {"epic": r"EpicGamesLauncher\.exe|EpicWebHelper\.exe|EpicOnlineServices|EOSOverlayRenderer|EpicGamesUpdater\.exe"}
+TRIM_PATTERNS = {
+    "epic": r"EpicGamesLauncher\.exe|EpicWebHelper\.exe|EpicOnlineServices|EOSOverlayRenderer|EpicGamesUpdater\.exe",
+    "rockstar": r"Rockstar Games\\Launcher\\Launcher\.exe|LauncherPatcher\.exe|RockstarErrorHandler\.exe|SocialClubHelper\.exe",
+}
+AUTO_TRIM_PROVIDERS = {"epic"}
 
 
 def cmd_trim(args):
@@ -1583,6 +2036,7 @@ def main():
         p.add_argument("--metalfx", nargs="?", const="1.40625", metavar="FACTOR")
     p = sub.add_parser("list"); p.add_argument("--all", action="store_true"); p.set_defaults(f=cmd_list)
     p = sub.add_parser("play"); p.add_argument("game"); common(p)
+    p.add_argument("--mod", help="enable a registered mod stack (e.g. gtbikev for GTA V; omit for vanilla)")
     p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true")
     p.set_defaults(f=play)
     p = sub.add_parser("start"); p.add_argument("provider", choices=["steam", "ea", "ubisoft", "epic", "rockstar"]); common(p); p.set_defaults(f=cmd_start)
@@ -1592,6 +2046,15 @@ def main():
     p.add_argument("--force", action="store_true", help="stop the prefix even while a game runs")
     p.set_defaults(f=cmd_stop)
     sub.add_parser("doctor").set_defaults(f=cmd_doctor)
+    p = sub.add_parser("ble-bridge", help="the Mac Bluetooth bridge for GTBikeV (started by `hub play gtav` when installed)")
+    p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_ble_bridge)
+    p = sub.add_parser("gtbikev-daemon", help="the native ARM64 Swift daemon for gtav-bike-swift (UDP 127.0.0.1:47120)")
+    p.add_argument("action", nargs="?", choices=["start", "stop", "status"], default="start"); p.set_defaults(f=cmd_gtbikev_daemon)
+    p = sub.add_parser("quickstart", aliases=["qs"], help="list or run registered quick starts (e.g. `hub quickstart gtav-bike`)")
+    p.add_argument("name", nargs="?"); p.add_argument("--list", action="store_true"); p.add_argument("--check", action="store_true")
+    common(p)
+    p.add_argument("--restart", action="store_true"); p.add_argument("--no-wait", action="store_true"); p.add_argument("--force", action="store_true"); p.add_argument("--keep-launcher", action="store_true")
+    p.set_defaults(f=cmd_quickstart)
     p = sub.add_parser("_keep"); p.add_argument("gid"); p.set_defaults(f=lambda a: keep_settings(a.gid))
     p = sub.add_parser("_activate"); p.add_argument("pid"); p.add_argument("delay")
     p.set_defaults(f=lambda a: activate_later(a.pid, a.delay))

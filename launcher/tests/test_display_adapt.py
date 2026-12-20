@@ -30,6 +30,23 @@ class DisplayAdaptationTests(unittest.TestCase):
         self.assertEqual(hz_float2, "60.000000")
         self.assertEqual(retina_mode2, "y")
 
+    def test_cap_render_size(self):
+        old = os.environ.pop("HUB_RENDER_HEIGHT_CAP", None)
+        try:
+            self.assertEqual(hub.cap_render_size("GTAV", 3840, 2160), (2560, 1440))
+            self.assertEqual(hub.cap_render_size("GTAV", 2560, 1440), (2560, 1440))
+            self.assertEqual(hub.cap_render_size("GTAV", 1920, 1080), (1920, 1080))
+            self.assertEqual(hub.cap_render_size("GTAV", 3456, 2234), (2228, 1440))
+            self.assertEqual(hub.cap_render_size("Battlefield 4", 3840, 2160), (3840, 2160))
+            os.environ["HUB_RENDER_HEIGHT_CAP"] = "0"
+            self.assertEqual(hub.cap_render_size("GTAV", 3840, 2160), (3840, 2160))
+            os.environ["HUB_RENDER_HEIGHT_CAP"] = "1080"
+            self.assertEqual(hub.cap_render_size("GTAV", 3840, 2160), (1920, 1080))
+        finally:
+            os.environ.pop("HUB_RENDER_HEIGHT_CAP", None)
+            if old is not None:
+                os.environ["HUB_RENDER_HEIGHT_CAP"] = old
+
     def test_compute_display_settings_retina_mbp(self):
         # 16-inch MacBook Pro: 1728x1117 points, 3456x2234 pixels, 120Hz
         w, h, hz_int, hz_float, retina_mode = hub.compute_display_settings(1728, 1117, 3456, 2234, 120.0, high_dpi=True)
