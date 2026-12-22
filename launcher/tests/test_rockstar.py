@@ -170,10 +170,23 @@ class RockstarSignInTests(unittest.TestCase):
                 hub.OMNISCALE_DYLIB = old_dylib
         for prov in ("epic", "rockstar", "steam", "ea", "ubisoft"):
             self.assertIn(prov, hub.TRIM_PATTERNS)
+            self.assertIn(prov, hub.TRIM_MODE)
+        self.assertTrue({"epic", "rockstar", "steam"}.issubset(hub.AUTO_TRIM_PROVIDERS))
+        self.assertEqual(hub.TRIM_MODE["steam"], "suspend")
+        self.assertEqual(hub.TRIM_MODE["rockstar"], "kill")
         import re
         steam_pat = re.compile(hub.TRIM_PATTERNS["steam"])
         self.assertTrue(steam_pat.search(r"C:\Steam\bin\cef\steamwebhelper.exe"))
         self.assertFalse(steam_pat.search(r"E:\Library\Steam\steam.exe"))
+        sample_rows = [
+            (10, "Ts", r"E:\Library\Steam\bin\cef\cef.win64\steamwebhelper.exe"),
+            (11, "Rs", r"E:\Library\Steam\bin\cef\cef.win64\steamwebhelper.exe --type=renderer"),
+            (12, "Ss", r"E:\Library\Steam\steam.exe"),
+            (13, "Ss", r"C:\Program Files\Rockstar Games\Launcher\Launcher.exe"),
+        ]
+        st = hub.trim_helper_states(sample_rows)
+        self.assertEqual(st["steam"], (1, 1))
+        self.assertEqual(st["rockstar"], (1, 0))
 
     def test_uma_memory_summary_returns_metrics(self):
         mem = hub.uma_memory_summary()

@@ -57,5 +57,44 @@ class SteamStartTests(unittest.TestCase):
         self.assertEqual(hub.steam_start_verdict(False, True, 0, hub.STEAM_LOGON_LIMIT), "timeout")
 
 
+class AoAVariantTests(unittest.TestCase):
+    """Act of Aggression exposes Reboot Edition (aoa/aoa-re) and Classic (aoa-classic)."""
+
+    def test_aliases_resolve_distinct_editions(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "Act of Aggression"
+            p.mkdir()
+            (p / "ActOfAggressionRE.exe").write_bytes(b"")
+            (p / "ActOfAggression.exe").write_bytes(b"")
+            games = [
+                hub.Game("Act of Aggression", "steam", "318020", p, True, "verified", "",
+                         match_exe="ActOfAggressionRE.exe"),
+                hub.Game("Act of Aggression Classic", "steam", "318020-classic", p, True, "unverified", "",
+                         appid="318020", exe=p / "ActOfAggression.exe", match_exe="ActOfAggression.exe"),
+            ]
+            for q in ("aoa", "aoare", "aoa-re"):
+                self.assertEqual(hub.find_game(games, q).id, "318020")
+            for q in ("aoaclassic", "aoa-classic"):
+                self.assertEqual(hub.find_game(games, q).id, "318020-classic")
+
+    def test_game_procs_distinguishes_re_and_classic(self):
+        p = Path("/Volumes/ExT2/GameHub/Library/Steam/steamapps/common/Act of Aggression")
+        re_game = hub.Game("Act of Aggression", "steam", "318020", p, True, "verified", "",
+                           match_exe="ActOfAggressionRE.exe")
+        cl_game = hub.Game("Act of Aggression Classic", "steam", "318020-classic", p, True, "unverified", "",
+                           appid="318020", exe=p / "ActOfAggression.exe", match_exe="ActOfAggression.exe")
+        fake_ps = [
+            (101, "00:10", r"E:\Library\Steam\steamapps\common\Act of Aggression\ActOfAggressionRE.exe"),
+            (102, "00:10", r"E:\Library\Steam\steamapps\common\Act of Aggression\ActOfAggression.exe"),
+        ]
+        orig_ps = hub.ps
+        try:
+            hub.ps = lambda: fake_ps
+            self.assertEqual([r[0] for r in hub.game_procs(re_game)], [101])
+            self.assertEqual([r[0] for r in hub.game_procs(cl_game)], [102])
+        finally:
+            hub.ps = orig_ps
+
+
 if __name__ == "__main__":
     unittest.main()

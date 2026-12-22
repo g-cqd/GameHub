@@ -1,6 +1,6 @@
 # One prefix, one Steam: Steam and Act of Aggression on ExT2
 
-Status: 2026-10-22. Launcher and settings: `launcher/` (`launcher/hub`). Runtime data lives on ExT2 only (ExT2 is for runtime data, not code).
+Status: 2026-10-22 (historical merge notes; see [`aoa-hub5.md`](aoa-hub5.md) for current `hub-5` state, dual-GStreamer fix, launcher auto-trim, Wine/DXMT optimizations, MetalFX benchmarks, `aoa-re`/`aoa-classic`, and Dock hiding). Launcher and settings: `launcher/` (`launcher/hub`). Runtime data lives on ExT2 only (ExT2 is for runtime data, not code).
 
 ## Layout (all under `/Volumes/ExT2/GameHub`)
 - Runtimes: `Runtimes/hub-1` (fork Wine + mtld3d + DXMT + x87sidecar; used by `launcher/` scripts) and `Runtimes/hub-0-winemacfs-dxmtrtv-noWineVer` (EA identity runtime, see `hub-shared-prefix-design-20261011.md`). Both run on the same prefix; pick with `HUB_RUNTIME`.

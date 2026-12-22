@@ -31,6 +31,32 @@ build_wine() {
   /bin/cp -f -c -R "$WINE_SDK/lib/wine/x86_64-unix/." "$RT/lib/wine/x86_64-unix/"
   /bin/cp -f -c -R "$WINE_SDK/lib/wine/x86_64-windows/." "$RT/lib/wine/x86_64-windows/"
   /bin/cp -f -c -R "$WINE_SDK/lib/wine/i386-windows/." "$RT/lib/wine/i386-windows/"
+  python3 - "$RT" <<'PY'
+import os, subprocess, sys
+rt = sys.argv[1]
+ext = os.path.join(rt, "lib/external/media")
+for name in ("winegstreamer.so", "winedmo.so"):
+    f = os.path.join(rt, "lib/wine/x86_64-unix", name)
+    if not os.path.isfile(f):
+        continue
+    out = subprocess.run(["otool", "-L", f], capture_output=True, text=True, check=True).stdout.splitlines()[1:]
+    for line in out:
+        dep = line.strip().split(" (")[0]
+        if dep.startswith("/usr/local/") or dep.startswith("/opt/homebrew/"):
+            base = os.path.basename(dep)
+            if os.path.isfile(os.path.join(ext, base)):
+                subprocess.run(["install_name_tool", "-change", dep, f"@loader_path/../../external/media/{base}", f], check=True)
+    rpaths = subprocess.run(["otool", "-l", f], capture_output=True, text=True, check=True).stdout
+    for b in rpaths.split("cmd LC_RPATH")[1:]:
+        for bl in b.splitlines():
+            s = bl.strip()
+            if s.startswith("path "):
+                rp = s[5:].split(" (offset")[0]
+                if rp.startswith("/usr/local/") or rp.startswith("/opt/homebrew/"):
+                    subprocess.run(["install_name_tool", "-delete_rpath", rp, f], check=True)
+                break
+    subprocess.run(["codesign", "-f", "-s", "-", f], check=True, capture_output=True)
+PY
   codesign -f -s - --entitlements "$STACK/wine/wine-entitlements.plist" "$RT/bin/wine" "$RT/bin/wineserver"
   echo "    Wine updated: $("$RT/bin/wine" --version)"
 }

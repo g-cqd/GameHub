@@ -76,7 +76,12 @@ ROCKSTAR_GAMES = {
 # exe -> folder. (EA may start its games with a clean environment; settings that must always hold go in DXMT's own app profiles.)
 GAME_PROCS = {
     "epic": {"GTA5.exe": "GTAV"},
-    "steam": {"Zero Hour.exe": "ZeroHour", "Crysis2Remastered.exe": "Crysis2Remastered"},
+    "steam": {
+        "Zero Hour.exe": "ZeroHour",
+        "Crysis2Remastered.exe": "Crysis2Remastered",
+        "ActOfAggressionRE.exe": "ActOfAggression",
+        "ActOfAggression.exe": "ActOfAggression",
+    },
     "rockstar": {"RDR2.exe": "RDR2"},
     "ea": {"bf3.exe": "BF3", "Crysis3.exe": "Crysis3"},
 }
@@ -92,7 +97,8 @@ RAW_PAD_PROVIDERS = {"rockstar"}
 SCOPED_FX = {"epic"}
 STEAM_SKIP = {"228980"}  # Steamworks Common Redistributables
 ALIASES = {
-    "aoa": "318020", "ron": "287450", "generals": "2229870", "zh": "2732960", "wd": "243470",
+    "aoa": "318020", "aoare": "318020", "aoaclassic": "318020-classic",
+    "ron": "287450", "generals": "2229870", "zh": "2732960", "wd": "243470",
     "bf3": "Battlefield 3", "bf4": "Battlefield 4", "bf1": "Battlefield 1", "bfv": "Battlefield V",
     "nfs": "Need for Speed", "nfs2015": "Need for Speed", "c3": "Crysis 3", "f124": "F1 24",
     "rdr2": "Red Dead Redemption 2", "reddead": "Red Dead Redemption 2",
@@ -157,6 +163,7 @@ QUICKSTARTS = {
 # Per-game settings kept across sessions: (settings file inside the prefix, golden copy in this repo)
 SETTINGS = {
     "318020": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini"),
+    "318020-classic": ("drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", "settings/ActOfAggression/Option.ini"),
     "Red Dead Redemption 2": ("drive_c/users/crossover/Documents/Rockstar Games/Red Dead Redemption 2/Settings/system.xml", "settings/RDR2/system.xml"),
 }
 
@@ -183,6 +190,7 @@ GAME_DISPLAY_ADAPTERS = {
     "Command & Conquer: Generals": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Data/Options.ini", False),
     "Command & Conquer Generals Zero Hour": ("generals", "drive_c/users/crossover/Documents/Command and Conquer Generals Zero Hour Data/Options.ini", False),
     "Act of Aggression": ("aoa", "drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", False),
+    "Act of Aggression Classic": ("aoa", "drive_c/users/crossover/Saved Games/EugenSystems/ActOfAggression/Option.ini", False),
 }
 
 # Games whose fullscreen swapchain fills the display only when Wine RetinaMode is off (otherwise 2560x1440 sits in
@@ -360,16 +368,21 @@ def update_ini_resolution_text(text, key, value_str):
     return text + f"{replacement}{crlf}"
 
 
-def update_aoa_options_text(text, width, height):
-    """Update Act of Aggression Option.ini resolution entries."""
+def update_aoa_options_text(text, width, height, window_form_style=None, desktop_width=None, desktop_height=None):
+    """Update Act of Aggression Option.ini resolution entries and optional WindowFormStyle."""
+    dw = width if desktop_width is None else desktop_width
+    dh = height if desktop_height is None else desktop_height
     text = re.sub(r'(DefaultResolutionX\s*=\s*)\d+', rf'\g<1>{width}', text)
     text = re.sub(r'(DefaultResolutionY\s*=\s*)\d+', rf'\g<1>{height}', text)
-    text = re.sub(r'(DesktopWidth\s*=\s*)\d+', rf'\g<1>{width}', text)
-    text = re.sub(r'(DesktopHeight\s*=\s*)\d+', rf'\g<1>{height}', text)
+    text = re.sub(r'(DesktopWidth\s*=\s*)\d+', rf'\g<1>{dw}', text)
+    text = re.sub(r'(DesktopHeight\s*=\s*)\d+', rf'\g<1>{dh}', text)
+    if window_form_style is not None:
+        text = re.sub(r'(WindowFormStyle\s*=\s*)\d+', rf'\g<1>{window_form_style}', text)
     return text
 
 
-def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="frostbite", max_backups=5):
+def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="frostbite", max_backups=5,
+                       window_form_style=None, desktop_width=None, desktop_height=None):
     """Update profile on disk atomically with backup and rotation. Return True if file changed."""
     p = Path(profile_path)
     if not p.is_file():
@@ -387,7 +400,8 @@ def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="fros
     elif kind == "generals":
         updated = update_ini_resolution_text(text, "Resolution", f"{width} {height}")
     elif kind == "aoa":
-        updated = update_aoa_options_text(text, width, height)
+        updated = update_aoa_options_text(text, width, height, window_form_style=window_form_style,
+                                          desktop_width=desktop_width, desktop_height=desktop_height)
     else:
         return False
     if updated == text:
@@ -395,9 +409,9 @@ def adapt_profile_file(profile_path, width, height, hz_int, hz_float, kind="fros
     backup = p.with_name(f"{p.name}.bak-{stamp()}")
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        backup.write_text(text, encoding="utf-8")
+        backup.write_text(text, encoding="utf-8", newline="")
         tmp = p.with_suffix(".tmp")
-        tmp.write_text(updated, encoding="utf-8")
+        tmp.write_text(updated, encoding="utf-8", newline="")
         os.replace(tmp, p)
         prefix = f"{p.name}.bak-"
         existing = sorted([f for f in p.parent.iterdir() if f.name.startswith(prefix)], key=lambda x: x.name, reverse=True)
@@ -445,7 +459,7 @@ def update_user_reg_retina(reg_path, desired_mode):
         return False
 
 
-def adapt_game_display(game_name, verbose=True):
+def adapt_game_display(game_name, verbose=True, metalfx=None):
     """Detect current display and adapt game profile and Wine RetinaMode."""
     entry = GAME_DISPLAY_ADAPTERS.get(game_name)
     if not entry:
@@ -455,8 +469,28 @@ def adapt_game_display(game_name, verbose=True):
     target_w, target_h, hz_int, hz_float, retina_mode = compute_display_settings(
         point_w, point_h, pixel_w, pixel_h, refresh_hz, high_dpi=high_dpi
     )
+    window_form_style = None
+    desktop_w = desktop_h = None
     if game_name in GAME_RETINA_MODE:
         retina_mode = GAME_RETINA_MODE[game_name]
+    elif metalfx:
+        f = float(metalfx)
+        if abs(f - 2.0) < 0.05:
+            # 0.5x internal: RetinaMode=n exposes logical points (1800x1169) -> MetalFX 2.0x outputs exact Retina backing (3600x2338)
+            retina_mode = "n"
+        else:
+            # Intermediate factor (e.g. 1.3314 for 0.75x): keep RetinaMode=y and target backing/factor
+            # (2704x1756 -> 3600x2337). Keep DesktopWidth/Height at actual desktop backing (3600x2338)
+            # or AoA resets DefaultResolution back to desktop on boot. For AoA, use WindowFormStyle=2
+            # (exclusive fullscreen Direct) because WindowFormStyle=1 (borderless) overrides DefaultResolution.
+            retina_mode = "y"
+            backing_w = point_w * 2 if pixel_w > point_w else pixel_w
+            backing_h = point_h * 2 if pixel_h > point_h else pixel_h
+            desktop_w, desktop_h = backing_w, backing_h
+            target_w = int(round(backing_w / f / 2)) * 2
+            target_h = int(round(backing_h / f / 2)) * 2
+            if kind == "aoa":
+                window_form_style = 2
     target_w, target_h = cap_render_size(game_name, target_w, target_h)
     if not running_runtime():
         reg_updated = update_user_reg_retina(PREFIX / "user.reg", retina_mode)
@@ -464,7 +498,9 @@ def adapt_game_display(game_name, verbose=True):
             print(f"hub: set Wine RetinaMode={retina_mode} for display {target_w}x{target_h}")
 
     prof_path = PREFIX / rel
-    changed = adapt_profile_file(prof_path, target_w, target_h, hz_int, hz_float, kind=kind)
+    changed = adapt_profile_file(prof_path, target_w, target_h, hz_int, hz_float, kind=kind,
+                                 window_form_style=window_form_style,
+                                 desktop_width=desktop_w, desktop_height=desktop_h)
     if (changed or verbose) and prof_path.is_file():
         msg = f"hub: adapted {game_name} display settings to {target_w}x{target_h}@{hz_int}Hz (display {main_id})"
         if changed:
@@ -571,8 +607,17 @@ def discover_steam():
             d = lib / "common" / m.get("installdir", "")
             known_dirs.add(d)
             ok = bool(int(m.get("StateFlags", "0")) & 4) and d.is_dir()
-            games.append(Game(re.sub(r"[™®]", "", m.get("name", appid)), "steam", appid, d, ok, "verified" if appid in ("318020",) else "unverified",
-                              "" if ok else "not fully installed", installdir=m.get("installdir", "")))
+            name = re.sub(r"[™®]", "", m.get("name", appid))
+            extra = {"installdir": m.get("installdir", "")}
+            if appid == "318020" and (d / "ActOfAggressionRE.exe").is_file():
+                extra["match_exe"] = "ActOfAggressionRE.exe"
+            games.append(Game(name, "steam", appid, d, ok, "verified" if appid in ("318020",) else "unverified",
+                              "" if ok else "not fully installed", **extra))
+            if appid == "318020" and ok and (d / "ActOfAggression.exe").is_file():
+                games.append(Game("Act of Aggression Classic", "steam", "318020-classic", d, True, "unverified",
+                                  "classic edition (ActOfAggression.exe)",
+                                  installdir=m.get("installdir", ""), appid="318020",
+                                  exe=d / "ActOfAggression.exe", match_exe="ActOfAggression.exe"))
         common = lib / "common"
         if common.is_dir():
             for d in sorted(common.iterdir()):
@@ -749,12 +794,15 @@ def game_procs(g):
     if not g.path:
         return []
     key = ("\\" + g.path.name + "\\").lower()   # \Zero Hour\ must not match "...Generals - Zero Hour\"
+    match_exe = ((getattr(g, "extra", None) or {}).get("match_exe") or "").lower()
     found = []
     for pid, et, cmd in ps():
         low = cmd.lower()
         if ".exe" not in low or "x87sidecar" in cmd:
             continue
         exe = exe_of(cmd)
+        if match_exe and exe.replace("\\", "/").rsplit("/", 1)[-1].lower() != match_exe:
+            continue
         relative = not re.match(r"^[a-z]:[\\/]|^[\\/]", exe, re.I)
         if key in low or (relative and find_ci(g.path, exe)):
             found.append((pid, et, cmd))
@@ -802,6 +850,9 @@ def game_env(provider, fx):
             env.append("DXMT_MEMTRACE=1")
         if os.environ.get("HUB_DXMT_HUD"):   # debug: Apple's Metal HUD with DXMT's lines (for example "MetalFX: Spatial", "Scale: 1920x1200->3600x2250")
             env.append("MTL_HUD_ENABLED=1")
+        if os.environ.get("HUB_DXMT_STATS"):   # debug: log per-frame DXMT encoder/pass/sync stats every 60 frames
+            env.append("DXMT_LOG_STATS=1")
+            env.append("DXMT_LOG_PASSES=1")
         if fx:
             env += ["DXMT_METALFX_SPATIAL_SWAPCHAIN=1", f"DXMT_CONFIG=d3d11.metalSpatialUpscaleFactor={fx}"]
         out[exe] = env
@@ -1470,6 +1521,7 @@ def quit_steam(rt, timeout=30):
     and wait for it. False when it is still running after `timeout` seconds."""
     if "steam" not in provider_running():
         return True
+    trim_action("steam", "resume")   # resume any SIGSTOP'd steamwebhelper so Steam exits cleanly
     env = session_env(rt, "steam", session_opts())
     spawn(rt, env, ["E:\\Library\\Steam\\steam.exe", "-shutdown"], LOGS / f"steam-shutdown-{stamp()}.log")
     deadline = time.time() + timeout
@@ -1581,7 +1633,7 @@ def play(args):
     env = session_env(rt, provider, args)
     # Apply display settings & Wine RetinaMode BEFORE starting the provider/wineserver so user.reg takes effect immediately.
     if g.name in GAME_DISPLAY_ADAPTERS and os.environ.get("HUB_NO_DISPLAY_ADAPT") != "1":
-        adapt_game_display(g.name)
+        adapt_game_display(g.name, metalfx=metalfx_factor(args.metalfx) if getattr(args, "metalfx", None) else None)
     # Epic: epic_launch_uri (re)starts the launcher itself with the launch request
     need = provider if provider in ("steam", "ea", "rockstar") else ("ubisoft" if provider == "ubisoft" else None)
     if provider == "epic":
@@ -1621,7 +1673,16 @@ def play(args):
         moved = disable_steam_overlay()
         if moved:
             print(f"moved the Steam overlay files the client restored: {', '.join(moved)}")
-        spawn(rt, env, ["E:\\Library\\Steam\\steam.exe", f"steam://rungameid/{g.id}"], plog)
+        direct_exe = g.extra.get("exe")
+        if direct_exe:
+            appid = g.extra.get("appid")
+            if appid and g.path:
+                appid_file = g.path / "steam_appid.txt"
+                if not appid_file.is_file() or appid_file.read_text(errors="replace").strip() != appid:
+                    appid_file.write_text(f"{appid}\n", encoding="ascii")
+            spawn(rt, env, [unix_to_win(direct_exe)], plog, cwd=direct_exe.parent)
+        else:
+            spawn(rt, env, ["E:\\Library\\Steam\\steam.exe", f"steam://rungameid/{g.id}"], plog)
     elif provider == "ea":
         client = ea_client()
         if not client:
@@ -1701,10 +1762,11 @@ def play(args):
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_watch_display", g.name], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         should_trim = ((provider in AUTO_TRIM_PROVIDERS) or getattr(args, "trim", False)) and not args.keep_launcher and provider in TRIM_PATTERNS
-        if should_trim:   # free the launcher's memory once the game has had time to start up
+        if should_trim:   # free the launcher's memory/CPU once the game has had time to start up
+            verb = "suspended" if TRIM_MODE.get(provider, "kill") == "suspend" else "stopped"
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_trim_later", provider, str(TRIM_DELAY)], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            print(f"the {provider} launcher will be stopped in {TRIM_DELAY} s to free memory (--keep-launcher to prevent)")
+            print(f"the {provider} launcher helpers will be {verb} in {TRIM_DELAY} s to free CPU/RAM (--keep-launcher to prevent)")
         if settings_key:   # copy the settings the game saved once it exits
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "_keep", settings_key], start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2035,10 +2097,18 @@ def uma_memory_summary():
 def cmd_status(args):
     rt, up = running_runtime(), provider_running()
     print(f"runtime: {rt or 'none running'}   launchers: {', '.join(sorted(up)) or 'none'}")
-    for g in discover():
-        if g.installed:
-            for pid, et, _cmd in game_procs(g)[:1]:
-                print(f"running: {g.name} (pid {pid}, {et})")
+    running_games = [g for g in discover() if g.installed and game_procs(g)]
+    for g in running_games:
+        pid, et, _cmd = game_procs(g)[0]
+        print(f"running: {g.name} (pid {pid}, {et})")
+    states = trim_helper_states()
+    for prov in sorted(TRIM_PATTERNS):
+        active_n, paused_n = states.get(prov, (0, 0))
+        if paused_n:
+            print(f"trimmed: {prov} ({paused_n} helper(s) suspended, {active_n} active)")
+        elif running_games and active_n and prov in ("steam", "rockstar", "epic"):
+            verb = "suspend" if TRIM_MODE.get(prov) == "suspend" else "stop"
+            print(f"hint:    {prov} has {active_n} active helper(s) while a game runs; run 'hub trim {prov}' to {verb} them")
     mem = uma_memory_summary()
     if mem:
         print(
@@ -2088,29 +2158,92 @@ TRIM_PATTERNS = {
     "ea": r"EACefSubProcess\.exe|EAGEP\.exe|EADesktop\.exe",
     "ubisoft": r"UplayWebCore\.exe|UbisoftExtension\.exe",
 }
-AUTO_TRIM_PROVIDERS = {"epic"}
+# Per-provider default trim strategy:
+# - steam: suspend (SIGSTOP) stops steamwebhelper's ~130-209% CPU burn and cuts wineserver CPU without
+#   causing steam.exe to respawn it; SIGCONT automatically resumes it once the game exits.
+# - epic/rockstar: kill (SIGTERM) reclaims 0.9-5 GB of launcher/CEF memory while the game keeps running.
+TRIM_MODE = {
+    "epic": "kill",
+    "rockstar": "kill",
+    "steam": "suspend",
+    "ea": "kill",
+    "ubisoft": "kill",
+}
+AUTO_TRIM_PROVIDERS = {"epic", "rockstar", "steam"}
+
+
+def ps_with_state():
+    out = subprocess.run(["ps", "-axo", "pid=,stat=,command="], capture_output=True, text=True).stdout
+    rows = []
+    for line in out.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[0].isdigit():
+            rows.append((int(p[0]), p[1], p[2]))
+    return rows
+
+
+def trim_candidates(provider, rows=None):
+    pat = re.compile(TRIM_PATTERNS[provider])
+    rows = ps_with_state() if rows is None else rows
+    return [(pid, st, cmd) for pid, st, cmd in rows
+            if pat.search(cmd) and "x87sidecar" not in cmd and "launcher/hub" not in cmd]
+
+
+def trim_helper_states(rows=None):
+    """Return {provider: (active_count, suspended_count)} for every provider in TRIM_PATTERNS."""
+    rows = ps_with_state() if rows is None else rows
+    out = {}
+    for prov in TRIM_PATTERNS:
+        cands = trim_candidates(prov, rows)
+        paused = sum(1 for _pid, st, _cmd in cands if st.startswith("T"))
+        out[prov] = (len(cands) - paused, paused)
+    return out
+
+
+def trim_action(provider, mode=None):
+    """Apply `mode` ('kill', 'suspend', or 'resume') to `provider`'s helper processes. Returns count signalled."""
+    mode = mode or TRIM_MODE.get(provider, "kill")
+    cands = trim_candidates(provider)
+    sig = {"kill": 15, "suspend": 17, "resume": 19}[mode]   # SIGTERM, SIGSTOP (macOS=17), SIGCONT (macOS=19)
+    count = 0
+    for pid, st, _cmd in cands:
+        if mode == "suspend" and st.startswith("T"):
+            continue
+        if mode == "resume" and not st.startswith("T"):
+            continue
+        try:
+            os.kill(pid, sig)
+            count += 1
+        except OSError as e:
+            print(f"hub: cannot signal {pid}: {e}", file=sys.stderr)
+    return count
 
 
 def cmd_trim(args):
-    """Stop the launcher processes of `args.provider` and leave the game, the other launchers and the wineserver running."""
-    pat = re.compile(TRIM_PATTERNS[args.provider])
-    victims = [(pid, cmd) for pid, _, cmd in ps() if pat.search(cmd) and "x87sidecar" not in cmd and "launcher/hub" not in cmd]
-    for pid, _cmd in victims:
-        try:
-            os.kill(pid, 15)
-        except OSError as e:
-            print(f"hub: cannot stop {pid}: {e}", file=sys.stderr)
-    print(f"stopped {len(victims)} {args.provider} launcher process(es); the game and the Wine server keep running")
+    """Trim (stop or suspend) or resume the launcher processes of `args.provider` while keeping the game running."""
+    mode = "resume" if getattr(args, "resume", False) else ("kill" if getattr(args, "kill", False) else ("suspend" if getattr(args, "suspend", False) else TRIM_MODE.get(args.provider, "kill")))
+    n = trim_action(args.provider, mode)
+    past = {"kill": "stopped", "suspend": "suspended", "resume": "resumed"}[mode]
+    print(f"{past} {n} {args.provider} launcher process(es); the game and the Wine server keep running")
 
 
 TRIM_DELAY = 90   # seconds after the game's process appeared
 
 
 def trim_later(provider, delay):
-    """Stop the launcher processes after `delay` seconds, unless the game is already gone."""
+    """Trim the launcher helpers after `delay` seconds if a game for `provider` is still running.
+    For 'suspend' mode, automatically resume them once all games for `provider` exit."""
     time.sleep(float(delay))
-    if running_runtime():
-        cmd_trim(argparse.Namespace(provider=provider))
+    if not running_runtime():
+        return
+    if not [g for g in all_running_games(discover()) if g.provider == provider]:
+        return
+    mode = TRIM_MODE.get(provider, "kill")
+    trim_action(provider, mode)
+    if mode == "suspend":
+        while running_runtime() and [g for g in all_running_games(discover()) if g.provider == provider]:
+            time.sleep(3)
+        trim_action(provider, "resume")
 
 
 def cmd_doctor(args):
@@ -2167,7 +2300,13 @@ def main():
     p.set_defaults(f=play)
     p = sub.add_parser("start"); p.add_argument("provider", choices=["steam", "ea", "ubisoft", "epic", "rockstar"]); common(p); p.set_defaults(f=cmd_start)
     sub.add_parser("status").set_defaults(f=cmd_status)
-    p = sub.add_parser("trim", help="stop a store launcher while its game runs, to free memory"); p.add_argument("provider", choices=sorted(TRIM_PATTERNS)); p.set_defaults(f=cmd_trim)
+    p = sub.add_parser("trim", help="stop or suspend a store launcher while its game runs, to free CPU/RAM")
+    p.add_argument("provider", choices=sorted(TRIM_PATTERNS))
+    tg = p.add_mutually_exclusive_group()
+    tg.add_argument("--suspend", action="store_true", help="SIGSTOP helpers (prevents respawn)")
+    tg.add_argument("--kill", action="store_true", help="SIGTERM helpers")
+    tg.add_argument("--resume", action="store_true", help="SIGCONT suspended helpers")
+    p.set_defaults(f=cmd_trim)
     p = sub.add_parser("stop"); p.add_argument("game", nargs="?")
     p.add_argument("--force", action="store_true", help="stop the prefix even while a game runs")
     p.set_defaults(f=cmd_stop)
